@@ -1,0 +1,29 @@
+{
+  "name": "medical-reels-phase0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "samples": "node scripts/make-samples.mjs",
+    "render": "node scripts/render.mjs",
+    "parity": "vite build && node scripts/parity.mjs",
+    "preview": "vite",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^6.0.1",
+    "@remotion/bundler": "^4.0.552",
+    "@remotion/player": "^4.0.552",
+    "@remotion/renderer": "^4.0.552",
+    "@vitejs/plugin-react": "^6.4.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "remotion": "^4.0.552",
+    "vite": "^8.4.6"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "pngjs": "^7.0.0",
+    "typescript": "^7.1.2"
+  }
+}
