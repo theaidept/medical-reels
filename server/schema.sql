@@ -1,0 +1,69 @@
+create table if not exists users (
+  id uuid primary key default gen_random_uuid(),
+  email text not null unique,
+  password_hash text not null,
+  dictionary text[] not null default '{}',
+  created_at timestamptz not null default now()
+);
+create table if not exists sessions (
+  token_hash text primary key,
+  user_id uuid not null references users on delete cascade,
+  expires_at timestamptz not null
+);
+create table if not exists projects (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references users on delete cascade,
+  title text not null,
+  status text not null default 'preparing' check (status in ('preparing','ready','failed')),
+  language text not null default 'en',
+  upload_key text not null,
+  master_key text, preview_key text, thumb_key text,
+  width int, height int, duration double precision, has_audio boolean,
+  words jsonb, -- transcript, made once per video
+  failure text,
+  created_at timestamptz not null default now()
+);
+create index if not exists projects_user on projects (user_id, created_at desc);
+create table if not exists edits (
+  id uuid primary key default gen_random_uuid(),
+  project_id uuid not null references projects on delete cascade,
+  request_id uuid not null unique, -- a repeated click can never charge twice
+  template_id text not null,
+  credits int not null,
+  status text not null default 'processing' check (status in ('processing','ready','failed')),
+  settings jsonb,
+  version int not null default 1,
+  failure text,
+  export_status text not null default 'none' check (export_status in ('none','queued','rendering','ready','failed')),
+  export_version int, export_key text, export_progress real not null default 0,
+  created_at timestamptz not null default now()
+);
+create index if not exists edits_project on edits (project_id, created_at desc);
+-- The balance is always the sum of this table. Rows are never changed or deleted.
+create table if not exists credit_entries (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references users on delete cascade,
+  amount int not null,
+  reason text not null check (reason in ('trial','purchase','edit','refund','test')),
+  reference text not null, -- edit id or payment id
+  created_at timestamptz not null default now(),
+  unique (reason, reference)
+);
+create index if not exists credit_entries_user on credit_entries (user_id, id desc);
+create table if not exists share_links (
+  edit_id uuid primary key references edits on delete cascade,
+  token text not null unique,
+  enabled boolean not null default true,
+  allow_download boolean not null default false
+);
+create table if not exists jobs (
+  id bigint generated always as identity primary key,
+  kind text not null check (kind in ('prepare','edit','export')),
+  target uuid not null,
+  status text not null default 'queued' check (status in ('queued','running','done','failed')),
+  attempts int not null default 0,
+  run_after timestamptz not null default now(),
+  locked_until timestamptz,
+  error text
+);
+create index if not exists jobs_open on jobs (run_after) where status in ('queued','running');

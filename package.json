@@ -1,29 +1,47 @@
 {
-  "name": "medical-reels-phase0",
+  "name": "medical-reels",
   "private": true,
   "type": "module",
   "scripts": {
+    "start": "tsx server/index.ts",
+    "build": "vite build -c vite.web.config.ts",
+    "dev": "vite -c vite.web.config.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "speech-model": "bash scripts/get-speech-model.sh",
+    "template-previews": "tsx scripts/make-template-previews.mjs",
     "samples": "node scripts/make-samples.mjs",
     "render": "node scripts/render.mjs",
     "parity": "vite build && node scripts/parity.mjs",
-    "preview": "vite",
-    "typecheck": "tsc --noEmit"
+    "preview": "vite"
   },
   "dependencies": {
+    "@fastify/cookie": "^11.1.6",
+    "@fastify/multipart": "^10.1.10",
+    "@fastify/rate-limit": "^11.3.1",
+    "@fastify/static": "^11.0.0",
     "@fontsource/inter": "^6.0.1",
     "@remotion/bundler": "^4.0.552",
     "@remotion/player": "^4.0.552",
     "@remotion/renderer": "^4.0.552",
     "@vitejs/plugin-react": "^6.4.0",
+    "fastify": "^5.12.10",
+    "pg": "^8.23.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "remotion": "^4.0.552",
-    "vite": "^8.4.6"
+    "stripe": "^23.4.0",
+    "tsx": "^4.23.18",
+    "vite": "^8.4.6",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "pngjs": "^7.0.0",
-    "typescript": "^7.1.2"
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   }
 }

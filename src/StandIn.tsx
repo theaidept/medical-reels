@@ -1,7 +1,7 @@
 import { AbsoluteFill, random, useCurrentFrame, useVideoConfig } from "remotion";
 
 // Stand-in footage: drifting blood cells, plus a 10-bit frame code used by the parity test.
-export const StandIn: React.FC = () => {
+export const StandIn: React.FC<{ code?: boolean }> = ({ code = true }) => {
   const f = useCurrentFrame();
   const { width, height } = useVideoConfig();
   const cells = Array.from({ length: 26 }, (_, i) => {
@@ -20,7 +20,7 @@ export const StandIn: React.FC = () => {
             <ellipse rx={c.r * 0.5} ry={c.r * 0.32} fill="#a81f34" />
           </g>
         ))}
-        {Array.from({ length: 10 }, (_, b) => (
+        {code && Array.from({ length: 10 }, (_, b) => (
           <rect key={b} x={width / 2 - 250 + b * 50} y={height / 2 - 25} width={50} height={50} fill={(f >> (9 - b)) & 1 ? "#fff" : "#000"} />
         ))}
       </svg>

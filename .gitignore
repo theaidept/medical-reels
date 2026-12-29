@@ -3,3 +3,9 @@ dist
 out
 samples/*.mp4
 samples/*.wav
+five-templates.mp4
+data
+.venv
+.env
+dist-web
+samples/voice

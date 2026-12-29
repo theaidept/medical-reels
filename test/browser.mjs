@@ -1,0 +1,146 @@
+// Walks through the real app in a browser. Needs a running server with TEST_CREDITS=1 and the clips in out/e2e.
+// Usage: node test/browser.mjs speech|other
+import { createRequire } from "node:module";
+const { chromium, devices } = createRequire(import.meta.url)("playwright");
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+const BASE = process.env.BASE ?? "http://localhost:3000", out = "out/e2e", which = process.argv[2];
+const t0 = Date.now(), say = (m) => console.log(`${which} ${((Date.now() - t0) / 1000).toFixed(1)}s  ${m}`);
+const ok = (c, m) => { if (!c) throw new Error("FAILED: " + m); say("ok  " + m); };
+const browser = await chromium.launch();
+const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true, permissions: ["clipboard-read", "clipboard-write"] });
+const page = await ctx.newPage();
+page.setDefaultTimeout(30_000);
+const errors = [];
+page.on("pageerror", (e) => errors.push(String(e)));
+page.on("console", (m) => { if (m.type() === "error" && !/401|402|404|409|422/.test(m.text())) errors.push(m.text()); });
+const shot = (n, p = page) => p.screenshot({ path: `${out}/${which}-${n}.png`, fullPage: true });
+const credits = async () => Number((await page.locator("header .btn").first().innerText()).split(" ")[0]);
+const upload = async (file) => {
+  await page.getByTestId("file").setInputFiles(`${out}/${file}`);
+  await page.getByRole("checkbox").check();
+  await page.getByRole("button", { name: "Upload video" }).click();
+  await page.waitForURL(/\/video\//);
+};
+const pick = async (name) => { await page.getByRole("radio", { name: new RegExp(name) }).click(); };
+try {
+  await page.goto(BASE);
+  await page.getByLabel("Email").fill(`e2e-${which}-${Date.now()}@example.com`);
+  await page.getByLabel("Password").fill("a long test password");
+  await page.getByRole("button", { name: "Create account" }).click();
+  await page.getByRole("heading", { name: "Make a new reel" }).waitFor();
+  ok((await credits()) === 10, "new account has 10 trial credits");
+  await shot("1-dashboard");
+
+  if (which === "speech") {
+    await upload("statins_explained.mov");
+    await page.getByRole("heading", { name: "Pick a template" }).waitFor();
+    ok(true, "MOV prepared");
+    ok((await credits()) === 10, "uploading is free");
+    await pick("Explainer");
+    await shot("2-templates");
+    await page.getByRole("button", { name: "Use 10 credits" }).click();
+    await page.waitForURL(/\/edit\//);
+    ok((await credits()) === 0, "charged 10 before the edit was made");
+    await page.getByRole("tab", { name: "Captions" }).waitFor();
+    const text = await page.locator(".words").innerText();
+    ok(/atorvastatin/.test(text) && /myalgia/.test(text), "medical words transcribed");
+    const len = page.locator(".stage p");
+    ok(/cut from/.test(await len.innerText()), "silence removed: " + (await len.innerText()));
+    const before = await len.innerText();
+    await page.locator(".word", { hasText: "atorvastatin" }).click();
+    await page.getByLabel("Word", { exact: true }).fill("Atorvastatin");
+    await page.locator(".word", { hasText: /^muscle$/ }).last().click();
+    await page.waitForTimeout(700);
+    await shot("3-editor");
+    for (const w of [/^really$/, /^damage$/, /^your$/]) { await page.locator(".word", { hasText: w }).first().click(); await page.getByRole("button", { name: "Cut from video" }).click(); }
+    ok((await len.innerText()) !== before, "cutting words shortens the video: " + (await len.innerText()));
+    const visible = () => page.evaluate(() => {
+      const v = [...document.querySelectorAll(".stage video")].filter((x) => { let e = x; while (e) { if (getComputedStyle(e).opacity === "0" || getComputedStyle(e).display === "none") return false; e = e.parentElement; } return true; });
+      return v.length === 1 && v[0].readyState >= 2 && !v[0].seeking;
+    });
+    const t1 = Date.now();
+    while (!(await visible()) && Date.now() - t1 < 8000) await page.waitForTimeout(50);
+    ok(await visible(), `picture is back ${Date.now() - t1} ms after a cut`);
+    await page.waitForTimeout(300);
+    await shot("3b-after-cut");
+    await page.getByRole("tab", { name: "Style" }).click();
+    await page.getByLabel("Title at the start").fill("Do statins hurt muscles?");
+    await shot("4-style");
+    await page.getByRole("button", { name: "Share" }).click();
+    await page.getByRole("button", { name: "Create link" }).click();
+    const link = await page.getByLabel("Preview link").inputValue();
+    await shot("5-share");
+    const phone = await (await browser.newContext({ ...devices["iPhone 13"], defaultBrowserType: undefined })).newPage();
+    await phone.goto(link);
+    await phone.locator("video").waitFor({ timeout: 100_000 });
+    ok(true, "preview link shows the finished reel without an account");
+    await phone.waitForFunction(() => document.querySelector("video")?.readyState >= 1);
+    ok((await phone.locator("a[href*=download]").count()) === 0, "no download button until allowed");
+    await shot("6-phone", phone);
+    await page.getByRole("button", { name: "Turn link off" }).click();
+    await page.getByRole("button", { name: "Create link" }).waitFor();
+    await phone.reload();
+    await phone.getByText("This preview is not available").waitFor();
+    ok(true, "link stops when turned off");
+    await page.getByRole("button", { name: "Done" }).click();
+    const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 100_000 }), page.getByRole("button", { name: "Download" }).click()]);
+    await dl.saveAs(`${out}/speech.mp4`);
+    const info = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-show_streams", "-show_format", "-of", "json", `${out}/speech.mp4`]));
+    const v = info.streams.find((s) => s.codec_type === "video");
+    ok(v.width === 1080 && v.height === 1920 && info.streams.some((s) => s.codec_type === "audio"), `downloaded ${dl.suggestedFilename()}: 1080x1920 with sound, ${Number(info.format.duration).toFixed(1)} s`);
+    ok((await credits()) === 0, "changes, link and download were free");
+  } else {
+    await upload("broken.mp4");
+    await page.getByText(/could not read this file/).waitFor();
+    await shot("2-broken");
+    ok((await credits()) === 10, "a broken file is explained and not charged");
+    await page.goto(BASE);
+    await upload("silent.mp4");
+    await page.getByRole("heading", { name: "Pick a template" }).waitFor();
+    await pick("Myth or fact");
+    await page.getByText("You need 5 more").waitFor();
+    ok((await page.getByRole("button", { name: /^Use/ }).count()) === 0, "cannot start without enough credits");
+    await shot("3-short");
+    const videoUrl = page.url();
+    await page.getByRole("button", { name: "Buy credits" }).click();
+    await page.getByRole("button", { name: "Add 50 test credits" }).click();
+    await page.waitForFunction(() => document.querySelector("header .btn").textContent.startsWith("60"));
+    await shot("4-credits");
+    await page.goto(videoUrl);
+    await pick("Myth or fact");
+    await page.getByRole("button", { name: "Use 15 credits" }).click();
+    await page.getByText("This video has no sound").waitFor();
+    ok((await credits()) === 45, "carried on with the same upload after buying credits");
+    await page.getByLabel("Your captions").fill("Your blood is never blue. It is always red.");
+    await page.getByRole("button", { name: "Add captions" }).click();
+    await page.locator(".word").first().click();
+    await shot("5-typed");
+    await page.getByRole("button", { name: "Save" }).click();
+    await page.getByText("Saved", { exact: true }).waitFor();
+    // Break the stored file so the next edit fails.
+    const pid = videoUrl.split("/").pop();
+    const master = `data/${pid}/master.mp4`;
+    execFileSync("psql", [process.env.DATABASE_URL ?? "postgres://reels:reels@localhost:5432/reels", "-qc", `update projects set has_audio=true, words=null where id='${pid}'`]);
+    fs.renameSync(master, master + ".away");
+    await page.goto(videoUrl);
+    await pick("Explainer");
+    await page.getByRole("button", { name: "Use 10 credits" }).click();
+    await page.getByText("This edit did not work").waitFor();
+    fs.renameSync(master + ".away", master);
+    await page.reload();
+    await page.locator("header .btn").first().waitFor();
+    ok((await credits()) === 45, "a failed edit returned its 10 credits");
+    await shot("6-failed");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(videoUrl);
+    await page.getByRole("heading", { name: "Make another reel" }).waitFor();
+    ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "fits a phone screen");
+    await shot("7-phone");
+  }
+  ok(errors.length === 0, "no page errors " + errors.join(" | "));
+} catch (e) {
+  await shot("error").catch(() => {});
+  console.log(String(e).slice(0, 700), errors.join(" | "));
+  process.exitCode = 1;
+} finally { await browser.close(); }

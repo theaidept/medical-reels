@@ -16,9 +16,10 @@ export const speech: Word[] = [
   ...line("Haemoglobin is the protein that holds it.", 5.2, ["haemoglobin"]),
 ];
 
+const base = { typed: false, pace: "off", style: {} } as const;
 type Sample = Omit<ReelProps, "src" | "templateId"> & { file: string };
 export const samples: Record<string, Sample> = {
-  "vertical-speech": { file: "vertical-speech", sourceWidth: 1080, sourceHeight: 1920, durationInSeconds: 9, title: "What do red blood cells do?", words: speech },
-  "wide-speech": { file: "wide-speech", sourceWidth: 1920, sourceHeight: 1080, durationInSeconds: 9, title: "What do red blood cells do?", words: speech },
-  "vertical-silent": { file: "vertical-silent", sourceWidth: 1080, sourceHeight: 1920, durationInSeconds: 9, title: "Inside your bloodstream", words: [] },
+  "vertical-speech": { ...base, file: "vertical-speech", sourceWidth: 1080, sourceHeight: 1920, durationInSeconds: 9, title: "What do red blood cells do?", words: speech },
+  "wide-speech": { ...base, file: "wide-speech", sourceWidth: 1920, sourceHeight: 1080, durationInSeconds: 9, title: "What do red blood cells do?", words: speech },
+  "vertical-silent": { ...base, file: "vertical-silent", sourceWidth: 1080, sourceHeight: 1920, durationInSeconds: 9, title: "Inside your bloodstream", words: [] },
 };

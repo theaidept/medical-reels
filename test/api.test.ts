@@ -1,0 +1,146 @@
+import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+
+const dir = await fs.mkdtemp(path.join(os.tmpdir(), "reels-"));
+process.env.DATABASE_URL = process.env.TEST_DATABASE_URL ?? "postgres://reels:reels@localhost:5432/reels_test";
+process.env.DATA_DIR = dir;
+process.env.STRIPE_SECRET_KEY = "sk_test_unused";
+process.env.STRIPE_WEBHOOK_SECRET = "whsec_test";
+const { pool, migrate, one } = await import("../server/db");
+const { buildApp } = await import("../server/app");
+const { failEdit } = await import("../server/credits");
+const { config } = await import("../server/config");
+const { probe, mediaUrl } = await import("../server/media");
+const { default: Stripe } = await import("stripe");
+
+let app: Awaited<ReturnType<typeof buildApp>>;
+beforeAll(async () => { await pool.query("drop schema public cascade; create schema public"); await migrate(); app = await buildApp(); });
+beforeEach(async () => { await pool.query("truncate users, jobs cascade"); });
+afterAll(async () => { await app.close(); await pool.end(); await fs.rm(dir, { recursive: true }); });
+
+let n = 0;
+const person = async () => {
+  const r = await app.inject({ method: "POST", url: "/api/signup", remoteAddress: `10.0.0.${++n}`, payload: { email: `p${n}@example.com`, password: "long enough password" } });
+  expect(r.statusCode).toBe(200);
+  const cookies = { session: r.cookies[0].value };
+  const call = (method: "GET" | "POST" | "PUT" | "DELETE", url: string, payload?: object) => app.inject({ method, url, payload, cookies });
+  const uid = (await one(pool, "select id from users order by created_at desc limit 1")).id as string;
+  const credits = async () => (await call("GET", "/api/me")).json().credits as number;
+  const video = async () => (await one(pool, "insert into projects (user_id,title,upload_key,status,duration) values ($1,'Clip','x/upload','ready',8) returning id", [uid])).id as string;
+  return { call, uid, credits, video };
+};
+const words = [{ text: "Hello", start: 0, end: 1 }, { text: "there", start: 1, end: 2 }];
+const settings = { title: "T", words, typed: false, pace: "off", style: {} };
+const readyEdit = async (p: Awaited<ReturnType<typeof person>>) => {
+  const eid = (await p.call("POST", `/api/projects/${await p.video()}/edits`, { templateId: "explainer", credits: 10, requestId: randomUUID() })).json().id as string;
+  await pool.query("update edits set status='ready', settings=$2 where id=$1", [eid, JSON.stringify(settings)]);
+  return eid;
+};
+
+it("gives trial credits for one basic template, then charges the price shown", async () => {
+  const p = await person();
+  expect(await p.credits()).toBe(10);
+  const v = await p.video();
+  expect((await p.call("POST", `/api/projects/${v}/edits`, { templateId: "explainer", credits: 10, requestId: randomUUID() })).statusCode).toBe(200);
+  expect(await p.credits()).toBe(0);
+  expect((await p.call("POST", `/api/projects/${v}/edits`, { templateId: "explainer", credits: 10, requestId: randomUUID() })).statusCode).toBe(402);
+});
+it("charges once when the same click is sent many times", async () => {
+  const p = await person(), v = await p.video(), requestId = randomUUID();
+  const r = await Promise.all(Array.from({ length: 8 }, () => p.call("POST", `/api/projects/${v}/edits`, { templateId: "explainer", credits: 10, requestId })));
+  expect(new Set(r.map((x) => x.json().id)).size).toBe(1);
+  expect(await p.credits()).toBe(0);
+});
+it("cannot spend the same balance twice at the same moment", async () => {
+  const p = await person(), v = await p.video();
+  const r = await Promise.all(Array.from({ length: 8 }, () => p.call("POST", `/api/projects/${v}/edits`, { templateId: "explainer", credits: 10, requestId: randomUUID() })));
+  expect(r.filter((x) => x.statusCode === 200)).toHaveLength(1);
+  expect(await p.credits()).toBe(0);
+});
+it("does not charge a price the customer did not see", async () => {
+  const p = await person();
+  expect((await p.call("POST", `/api/projects/${await p.video()}/edits`, { templateId: "explainer", credits: 1, requestId: randomUUID() })).json().code).toBe("price_changed");
+  expect(await p.credits()).toBe(10);
+});
+it("returns credits once when an edit fails", async () => {
+  const p = await person();
+  const eid = (await p.call("POST", `/api/projects/${await p.video()}/edits`, { templateId: "explainer", credits: 10, requestId: randomUUID() })).json().id;
+  await Promise.all([failEdit(eid, "x"), failEdit(eid, "x")]);
+  expect(await p.credits()).toBe(10);
+});
+it("adds bought credits once, and only for a genuine payment message", async () => {
+  const p = await person();
+  const payload = JSON.stringify({ id: "evt_1", object: "event", type: "checkout.session.completed", data: { object: { id: "cs_1", payment_status: "paid", client_reference_id: p.uid, metadata: { credits: "50" } } } });
+  const send = (signature: string) => app.inject({ method: "POST", url: "/api/stripe/webhook", payload, headers: { "content-type": "application/json", "stripe-signature": signature } });
+  const good = new Stripe("sk_test_unused").webhooks.generateTestHeaderString({ payload, secret: "whsec_test" });
+  expect((await send("t=1,v1=bad")).statusCode).toBe(400);
+  expect((await send(good)).statusCode).toBe(200);
+  expect((await send(good)).statusCode).toBe(200);
+  expect(await p.credits()).toBe(60);
+});
+it("keeps customers apart", async () => {
+  const a = await person(), b = await person();
+  const v = await a.video(), e = await readyEdit(a);
+  expect((await b.call("GET", `/api/projects/${v}`)).statusCode).toBe(404);
+  expect((await b.call("GET", `/api/edits/${e}`)).statusCode).toBe(404);
+  expect((await b.call("GET", `/api/edits/${e}/download`)).statusCode).toBe(404);
+  expect((await b.call("PUT", `/api/edits/${e}/share`, { enabled: true, allowDownload: true })).statusCode).toBe(404);
+  expect((await b.call("DELETE", `/api/projects/${v}`)).statusCode).toBe(404);
+  expect((await b.call("POST", `/api/projects/${v}/edits`, { templateId: "explainer", credits: 10, requestId: randomUUID() })).statusCode).toBe(404);
+  expect((await app.inject("/api/projects")).statusCode).toBe(401);
+});
+it("share link works without an account, stops when turned off, and hides the original", async () => {
+  const p = await person(), e = await readyEdit(p);
+  await fs.mkdir(path.join(dir, "s"), { recursive: true });
+  await fs.writeFile(path.join(dir, "s/e-v1.mp4"), "finished");
+  await pool.query("update edits set export_status='ready', export_version=1, export_key='s/e-v1.mp4' where id=$1", [e]);
+  const token = (r: any) => r.json().url.split("/p/")[1] as string;
+  const t1 = token(await p.call("PUT", `/api/edits/${e}/share`, { enabled: true, allowDownload: false }));
+  const open = await app.inject(`/api/share/${t1}`);
+  expect(open.statusCode).toBe(200);
+  expect(open.body).not.toMatch(/preview\.mp4|master|words|email/);
+  expect((await app.inject(open.json().video)).body).toBe("finished");
+  expect((await app.inject(`/api/share/${t1}/video?download`)).statusCode).toBe(403);
+  await p.call("PUT", `/api/edits/${e}/share`, { enabled: false, allowDownload: false });
+  expect((await app.inject(`/api/share/${t1}`)).statusCode).toBe(404);
+  expect((await app.inject(`/api/share/${t1}/video`)).statusCode).toBe(404);
+  const t2 = token(await p.call("PUT", `/api/edits/${e}/share`, { enabled: true, allowDownload: true }));
+  expect(t2).not.toBe(t1);
+  expect((await app.inject(`/api/share/${t1}`)).statusCode).toBe(404);
+  expect((await app.inject(`/api/share/${t2}/video?download`)).statusCode).toBe(200);
+});
+it("saves changes for free, and refuses to overwrite a newer version", async () => {
+  const p = await person(), e = await readyEdit(p), before = await p.credits();
+  expect((await p.call("PUT", `/api/edits/${e}`, { version: 1, settings })).json().version).toBe(2);
+  expect((await p.call("PUT", `/api/edits/${e}`, { version: 1, settings })).statusCode).toBe(409);
+  expect((await p.call("PUT", `/api/edits/${e}`, { version: 2, settings: { ...settings, words: words.map((w) => ({ ...w, cut: true })) } })).json().code).toBe("all_cut");
+  expect(await p.credits()).toBe(before);
+});
+it("media links cannot be guessed or altered", async () => {
+  await fs.writeFile(path.join(dir, "a.txt"), "a");
+  await fs.writeFile(path.join(dir, "b.txt"), "b");
+  const url = mediaUrl("a.txt");
+  expect((await app.inject(url)).body).toBe("a");
+  expect((await app.inject(url.replace("a.txt", "b.txt"))).statusCode).toBe(403);
+  expect((await app.inject("/media/a.txt")).statusCode).toBe(403);
+});
+it("rejects files that are not videos, are too long, or point somewhere else", async () => {
+  const f = (x: string) => path.join(dir, x);
+  await fs.writeFile(f("text"), "not a video");
+  await expect(probe(f("text"))).rejects.toMatchObject({ code: "bad_format" });
+  await fs.writeFile(f("list"), "#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\nhttp://127.0.0.1:1/x.ts\n#EXT-X-ENDLIST\n");
+  await expect(probe(f("list"))).rejects.toMatchObject({ code: "bad_format" });
+  execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "lavfi", "-i", `color=s=64x64:r=1:d=${config.maxSeconds + 20}`, f("long.mp4")]);
+  await expect(probe(f("long.mp4"))).rejects.toMatchObject({ code: "too_long" });
+});
+it("needs a real password and gives the same answer for unknown emails", async () => {
+  const post = (url: string, payload: object) => app.inject({ method: "POST", url, payload, remoteAddress: "10.9.9.9" });
+  expect((await post("/api/signup", { email: "x@example.com", password: "short" })).statusCode).toBe(400);
+  await post("/api/signup", { email: "x@example.com", password: "long enough password" });
+  const a = await post("/api/login", { email: "x@example.com", password: "wrong" }), b = await post("/api/login", { email: "nobody@example.com", password: "wrong" });
+  expect([a.statusCode, a.body]).toEqual([401, b.body]);
+});
