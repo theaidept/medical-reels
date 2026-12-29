@@ -1,5 +1,5 @@
 // Walks through the real app in a browser. Needs a running server with TEST_CREDITS=1 and the clips in out/e2e.
-// Usage: node test/browser.mjs speech|other
+// Usage: node test/browser.mjs speech|other|editor
 import { createRequire } from "node:module";
 const { chromium, devices } = createRequire(import.meta.url)("playwright");
 import { execFileSync } from "node:child_process";
@@ -15,7 +15,7 @@ const errors = [];
 page.on("pageerror", (e) => errors.push(String(e)));
 page.on("console", (m) => { if (m.type() === "error" && !/401|402|404|409|422/.test(m.text())) errors.push(m.text()); });
 const shot = (n, p = page) => p.screenshot({ path: `${out}/${which}-${n}.png`, fullPage: true });
-const credits = async () => Number((await page.locator("header .btn").first().innerText()).split(" ")[0]);
+const credits = async () => Number((await page.locator("header a[href='/credits']").innerText()).split(" ")[0]);
 const upload = async (file) => {
   await page.getByTestId("file").setInputFiles(`${out}/${file}`);
   await page.getByRole("checkbox").check();
@@ -90,6 +90,62 @@ try {
     const v = info.streams.find((s) => s.codec_type === "video");
     ok(v.width === 1080 && v.height === 1920 && info.streams.some((s) => s.codec_type === "audio"), `downloaded ${dl.suggestedFilename()}: 1080x1920 with sound, ${Number(info.format.duration).toFixed(1)} s`);
     ok((await credits()) === 0, "changes, link and download were free");
+  } else if (which === "editor") {
+    await page.getByRole("link", { name: "Brand" }).click();
+    await page.getByRole("checkbox").check();
+    await page.getByTestId("add-image").setInputFiles(`${out}/logo.png`);
+    await page.getByRole("button", { name: "Use as logo" }).click();
+    await page.getByText("Saved", { exact: true }).waitFor();
+    await shot("2-brand");
+    await page.goto(BASE);
+    await upload("noisy.mp4");
+    await page.getByRole("heading", { name: "Pick a template" }).waitFor();
+    await pick("Explainer");
+    await page.getByRole("button", { name: "Use 10 credits" }).click();
+    await page.getByRole("tab", { name: "Captions" }).waitFor();
+    const note = page.locator(".note", { hasText: "filler or repeated" });
+    const heard = (await page.locator(".words").innerText()).replace(/\s+/g, " ");
+    say("heard: " + heard);
+    ok(await note.count(), "found: " + (await note.innerText()).replace(/\s+/g, " "));
+    await note.getByRole("button").click();
+    ok((await page.locator(".word.cut").count()) >= 3, "slips cut");
+    await page.getByRole("button", { name: "Undo" }).click();
+    ok((await page.locator(".word.cut").count()) === 0, "undo works");
+    await page.getByRole("button", { name: "Redo" }).click();
+    ok((await page.locator(".word.cut").count()) >= 3, "redo works");
+    await page.getByRole("tab", { name: "Style" }).click();
+    ok(await page.getByLabel("Show my logo").isChecked(), "brand logo applied to the new reel");
+    await page.getByRole("button", { name: "1:1" }).click();
+    await page.getByRole("tab", { name: "Captions" }).click();
+    await page.locator(".word", { hasText: "heart" }).click();
+    await page.getByRole("tab", { name: "Media" }).click();
+    await page.getByRole("checkbox").check();
+    await page.getByTestId("add-visual").setInputFiles(`${out}/scan.png`);
+    await page.locator(".file", { hasText: "scan.png" }).getByRole("button", { name: "Add here" }).click();
+    await page.getByLabel(/Shown for/).fill("1");
+    await page.waitForTimeout(400);
+    await shot("3-media");
+    await page.getByRole("tab", { name: "Sound" }).click();
+    await page.getByLabel(/Remove background noise/).check();
+    await page.getByLabel(/Sound effects/).check();
+    await page.getByRole("checkbox", { name: /right to use/ }).check();
+    await page.getByTestId("add-audio").setInputFiles(`${out}/music.mp3`);
+    await page.getByRole("button", { name: "Use", exact: true }).click();
+    await shot("4-sound");
+    await page.getByRole("tab", { name: "Cut" }).click();
+    await page.getByLabel("Where parts join").selectOption("zoom");
+    await shot("5-cut");
+    await page.getByRole("button", { name: "Save" }).click();
+    await page.getByText("Saved", { exact: true }).waitFor();
+    await page.getByRole("tab", { name: "History" }).click();
+    await page.getByRole("button", { name: "Go back to this" }).waitFor();
+    await shot("6-history");
+    const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 100_000 }), page.getByRole("button", { name: "Download" }).click()]);
+    await dl.saveAs(`${out}/editor.mp4`);
+    ok(true, "downloaded " + execFileSync("ffprobe", ["-v", "error", "-select_streams", "v", "-show_entries", "stream=width,height,duration", "-of", "csv=p=0", `${out}/editor.mp4`]).toString().trim());
+    await page.getByRole("button", { name: "Go back to this" }).click();
+    await page.getByRole("tab", { name: "Style" }).click();
+    ok((await page.getByRole("button", { name: "9:16" }).getAttribute("aria-pressed")) === "true", "went back to the first version");
   } else {
     await upload("broken.mp4");
     await page.getByText(/could not read this file/).waitFor();
@@ -105,7 +161,7 @@ try {
     const videoUrl = page.url();
     await page.getByRole("button", { name: "Buy credits" }).click();
     await page.getByRole("button", { name: "Add 50 test credits" }).click();
-    await page.waitForFunction(() => document.querySelector("header .btn").textContent.startsWith("60"));
+    await page.waitForFunction(() => document.querySelector("header a[href='/credits']").textContent.startsWith("60"));
     await shot("4-credits");
     await page.goto(videoUrl);
     await pick("Myth or fact");
@@ -129,7 +185,7 @@ try {
     await page.getByText("This edit did not work").waitFor();
     fs.renameSync(master + ".away", master);
     await page.reload();
-    await page.locator("header .btn").first().waitFor();
+    await page.locator("header a[href='/credits']").waitFor();
     ok((await credits()) === 45, "a failed edit returned its 10 credits");
     await shot("6-failed");
     await page.setViewportSize({ width: 390, height: 844 });

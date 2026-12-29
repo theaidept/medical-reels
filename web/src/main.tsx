@@ -4,6 +4,7 @@ import "./style.css";
 import { lazy, StrictMode, Suspense, useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { api, go, useLoad, type Me } from "./api";
+import { Brand } from "./Brand";
 import { Credits } from "./Credits";
 import { Dashboard } from "./Dashboard";
 import { Preview } from "./Preview";
@@ -56,6 +57,7 @@ const Private = ({ page, id }: { page: string; id: string }) => {
     <>
       <header className="top">
         <a className="logo" href="/" onClick={link("/")}>Medical Reels</a>
+        <a className="btn plain" href="/brand" onClick={link("/brand")}>Brand</a>
         <a className="btn" href="/credits" onClick={link("/credits")}>{me.credits} credits</a>
         <span className="soft small email">{me.email}</span>
         <button className="btn plain" onClick={() => api("POST", "/api/logout").then(() => { go("/"); reload(); })}>Sign out</button>
@@ -64,6 +66,7 @@ const Private = ({ page, id }: { page: string; id: string }) => {
         {page === "video" ? <ProjectPage key={id} id={id} me={me} refreshMe={reload} />
           : page === "edit" ? <Editor key={id} id={id} />
           : page === "credits" ? <Credits refreshMe={reload} />
+          : page === "brand" ? <Brand me={me} refreshMe={reload} />
           : <Dashboard me={me} refreshMe={reload} />}
       </Suspense>
     </>

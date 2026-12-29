@@ -24,5 +24,5 @@ export const transaction = async <T>(fn: (db: pg.PoolClient) => Promise<T>): Pro
     c.release();
   }
 };
-export const enqueue = (db: Db, kind: "prepare" | "edit" | "export", target: string) =>
+export const enqueue = (db: Db, kind: "prepare" | "edit" | "export" | "asset", target: string) =>
   db.query("insert into jobs (kind, target) values ($1, $2)", [kind, target]);

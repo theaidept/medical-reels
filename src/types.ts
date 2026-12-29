@@ -31,6 +31,11 @@ export type Template = {
   pace: Pace; // silence removal the template starts with
 };
 
+export type Format = "9:16" | "4:5" | "1:1" | "16:9";
+/** A customer's own image or clip, shown over the footage. */
+export type Insert = { id: string; assetId: string; start: number; duration: number }; // start is in source seconds
+export type Range = { start: number; end: number }; // source seconds
+
 /** Everything a customer can change. Saved with every version. */
 export type EditSettings = {
   title: string;
@@ -38,7 +43,18 @@ export type EditSettings = {
   typed: boolean; // captions were typed, so they never drive cuts
   pace: Pace;
   style: CaptionStyle;
+  // Added later, so older saved versions may not have them.
+  format?: Format;
+  cuts?: Range[]; // sections removed by hand
+  inserts?: Insert[];
+  music?: { assetId: string; volume: number } | null;
+  clean?: boolean; // background noise removed
+  sounds?: boolean; // sound effects
+  joins?: "none" | "zoom" | "flash"; // how cuts are covered
+  logoId?: string | null;
 };
+
+export type Media = Record<string, { src: string; kind: "image" | "video" | "audio"; duration?: number }>;
 
 export type ReelProps = EditSettings & {
   src: string;
@@ -46,4 +62,7 @@ export type ReelProps = EditSettings & {
   sourceHeight: number;
   durationInSeconds: number;
   templateId: string;
+  media?: Media;
+  cleanSrc?: string;
+  soundBase?: string;
 };

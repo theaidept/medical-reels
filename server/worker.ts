@@ -5,15 +5,15 @@ import fs from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { ReelProps, Word } from "../src/types";
+import type { EditSettings, Media, ReelProps, Word } from "../src/types";
 import { config, root } from "./config";
 import { failEdit, UserError } from "./credits";
 import { one, pool, transaction, enqueue } from "./db";
-import { file, mediaUrl, probe, transcode } from "./media";
+import { file, mediaUrl, prepareAsset, probe, transcode } from "./media";
 import { applyDictionary, firstSettings, medicalTerms } from "./plan";
 
 const run = promisify(execFile);
-type Job = { id: number; kind: "prepare" | "edit" | "export"; target: string; attempts: number };
+type Job = { id: number; kind: "prepare" | "edit" | "export" | "asset"; target: string; attempts: number };
 const MAX_ATTEMPTS = 2;
 let serveUrl: Promise<string> | undefined;
 export const getBundle = () => (serveUrl ??= bundle({ entryPoint: path.join(root, "src/index.tsx"), publicDir: null }));
@@ -31,37 +31,55 @@ const transcribe = async (master: string, language: string, dictionary: string[]
   }
 };
 
+const local = (url: string) => `http://127.0.0.1:${config.port}${url}`;
+/** Finds the files an edit uses. Only ever looks at the owner's own files. */
+export const mediaFor = async (userId: string, s: EditSettings): Promise<Media> => {
+  const ids = [...(s.inserts ?? []).map((x) => x.assetId), s.music?.assetId, s.logoId].filter(Boolean);
+  if (!ids.length) return {};
+  const { rows } = await pool.query("select id, kind, master_key, duration from assets where user_id=$1 and status='ready' and id = any($2::uuid[])", [userId, ids]);
+  return Object.fromEntries(rows.map((a) => [a.id, { src: local(mediaUrl(a.master_key)), kind: a.kind, duration: a.duration ?? undefined }]));
+};
+
 const handlers = {
   async prepare(id: string) {
     const p = await one(pool, "select * from projects where id = $1", [id]);
     if (!p || p.status === "ready") return;
     const info = await probe(file(p.upload_key));
-    const [master, preview, thumb] = ["master.mp4", "preview.mp4", "thumb.jpg"].map((n) => `${id}/${n}`);
-    const out = await transcode(file(p.upload_key), info, file(master), file(preview), file(thumb));
-    await pool.query("update projects set status='ready', failure=null, master_key=$2, preview_key=$3, thumb_key=$4, width=$5, height=$6, duration=$7, has_audio=$8 where id=$1",
-      [id, master, preview, thumb, out.width, out.height, out.duration, info.hasAudio]);
+    const [master, preview, thumb, clean] = ["master.mp4", "preview.mp4", "thumb.jpg", "clean.m4a"].map((n) => `${id}/${n}`);
+    const out = await transcode(file(p.upload_key), info, file(master), file(preview), file(thumb), file(clean));
+    await pool.query("update projects set status='ready', failure=null, master_key=$2, preview_key=$3, thumb_key=$4, width=$5, height=$6, duration=$7, has_audio=$8, clean_key=$9 where id=$1",
+      [id, master, preview, thumb, out.width, out.height, out.duration, info.hasAudio, info.hasAudio ? clean : null]);
     await fs.rm(file(p.upload_key), { force: true });
   },
+  async asset(id: string) {
+    const a = await one(pool, "select status from assets where id=$1", [id]);
+    if (a?.status !== "preparing") return;
+    const out = await prepareAsset(file(`a/${id}/upload`), `a/${id}`);
+    await pool.query("update assets set status='ready', kind=$2, master_key=$3, preview_key=$4, thumb_key=$5, duration=$6 where id=$1", [id, out.kind, out.master, out.preview, out.thumb, out.duration]);
+    await fs.rm(file(`a/${id}/upload`), { force: true });
+  },
   async edit(id: string) {
-    const e = await one(pool, "select e.status, e.template_id, p.id as project_id, p.title, p.words, p.has_audio, p.master_key, p.language, u.dictionary from edits e join projects p on p.id = e.project_id join users u on u.id = p.user_id where e.id = $1", [id]);
+    const e = await one(pool, "select e.status, e.template_id, p.id as project_id, p.title, p.words, p.has_audio, p.master_key, p.language, u.dictionary, u.brand from edits e join projects p on p.id = e.project_id join users u on u.id = p.user_id where e.id = $1", [id]);
     if (!e || e.status !== "processing") return;
     let words: Word[] | null = e.words;
     if (!words) {
       words = e.has_audio ? await transcribe(file(e.master_key), e.language, e.dictionary) : [];
       await pool.query("update projects set words = $2 where id = $1", [e.project_id, JSON.stringify(words)]);
     }
-    const settings = firstSettings(e.template_id, e.title, words, [...e.dictionary, ...medicalTerms]);
+    const settings = firstSettings(e.template_id, e.title, words, [...e.dictionary, ...medicalTerms], e.brand);
     await transaction(async (db) => {
       const done = await db.query("update edits set status='ready', settings=$2, export_status='queued', export_version=version where id=$1 and status='processing'", [id, JSON.stringify(settings)]);
-      if (done.rowCount) await enqueue(db, "export", id); // the first download is made straight away
+      if (!done.rowCount) return;
+      await db.query("insert into edit_versions (edit_id, version, settings) values ($1, 1, $2) on conflict do nothing", [id, JSON.stringify(settings)]);
+      await enqueue(db, "export", id); // the first download is made straight away
     });
   },
   async export(id: string) {
-    const e = await one(pool, "select e.*, p.master_key, p.width, p.height, p.duration from edits e join projects p on p.id = e.project_id where e.id = $1", [id]);
+    const e = await one(pool, "select e.*, p.user_id, p.master_key, p.clean_key, p.width, p.height, p.duration from edits e join projects p on p.id = e.project_id where e.id = $1", [id]);
     if (!e || e.status !== "ready" || (e.export_status === "ready" && e.export_version === e.version)) return;
     const version = e.version as number;
     await pool.query("update edits set export_status='rendering', export_version=$2, export_progress=0 where id=$1", [id, version]);
-    const inputProps: ReelProps = { ...e.settings, templateId: e.template_id, src: `http://127.0.0.1:${config.port}${mediaUrl(e.master_key)}`, sourceWidth: e.width, sourceHeight: e.height, durationInSeconds: e.duration };
+    const inputProps: ReelProps = { ...e.settings, templateId: e.template_id, src: local(mediaUrl(e.master_key)), cleanSrc: e.clean_key ? local(mediaUrl(e.clean_key)) : undefined, soundBase: local("/sounds/"), media: await mediaFor(e.user_id, e.settings), sourceWidth: e.width, sourceHeight: e.height, durationInSeconds: e.duration };
     const url = await getBundle();
     const composition = await selectComposition({ serveUrl: url, id: "Reel", inputProps, browserExecutable: config.chrome, logLevel: "error" });
     const key = `${e.project_id}/${id}-v${version}.mp4`;
@@ -90,6 +108,10 @@ const giveUp = async (job: Job, error: unknown) => {
   if (job.kind === "prepare") {
     const p = await one(pool, "update projects set status='failed', failure=$2 where id=$1 returning upload_key", [job.target, known ?? "Something went wrong while preparing this video. Please upload it again."]);
     if (p) await fs.rm(file(p.upload_key), { force: true });
+  }
+  if (job.kind === "asset") {
+    await pool.query("update assets set status='failed', failure=$2 where id=$1", [job.target, known ?? "This file could not be prepared. Please try again."]);
+    await fs.rm(file(`a/${job.target}`), { recursive: true, force: true });
   }
   if (job.kind === "edit") await failEdit(job.target, `${known ?? "Something went wrong with this edit."} Your credits have been returned.`);
   if (job.kind === "export") await pool.query("update edits set export_status='failed' where id=$1", [job.target]);
@@ -127,7 +149,7 @@ export const startWorker = () => {
     }
   };
   // One export at a time gets the whole machine. New uploads and edits never wait behind it.
-  void loop(["prepare", "edit"]);
+  void loop(["prepare", "edit", "asset"]);
   void loop(["export"]);
   return () => { stopped = true; };
 };

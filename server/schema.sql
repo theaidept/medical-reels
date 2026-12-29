@@ -67,3 +67,29 @@ create table if not exists jobs (
   error text
 );
 create index if not exists jobs_open on jobs (run_after) where status in ('queued','running');
+
+-- Phase 2: the full editor
+alter table projects add column if not exists clean_key text;
+alter table users add column if not exists brand jsonb not null default '{}';
+create table if not exists assets (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references users on delete cascade,
+  name text not null,
+  status text not null default 'preparing' check (status in ('preparing','ready','failed')),
+  failure text,
+  kind text check (kind in ('image','video','audio')),
+  master_key text, preview_key text, thumb_key text,
+  duration double precision,
+  created_at timestamptz not null default now()
+);
+create index if not exists assets_user on assets (user_id, created_at desc);
+create table if not exists edit_versions (
+  edit_id uuid not null references edits on delete cascade,
+  version int not null,
+  settings jsonb not null,
+  created_at timestamptz not null default now(),
+  primary key (edit_id, version)
+);
+insert into edit_versions (edit_id, version, settings) select id, version, settings from edits where settings is not null on conflict do nothing;
+alter table jobs drop constraint if exists jobs_kind_check;
+alter table jobs add constraint jobs_kind_check check (kind in ('prepare','edit','export','asset'));

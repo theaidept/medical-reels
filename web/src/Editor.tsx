@@ -2,9 +2,11 @@ import { Player, type PlayerRef } from "@remotion/player";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Reel } from "../../src/Reel";
 import { getTemplate } from "../../src/templates";
-import { buildTimeline, FPS, wordsFromText } from "../../src/timing";
-import type { CaptionStyle, EditSettings, Pace, Word } from "../../src/types";
+import { buildTimeline, findSlips, FPS, SIZES, wordsFromText } from "../../src/timing";
+import type { CaptionStyle, EditSettings, Format, Media, Pace, Range, Word } from "../../src/types";
 import { api, go, useLoad, type Edit, type Project, type Share } from "./api";
+import { AddFile, FileRow, useAssets, type Asset } from "./Assets";
+import { Strip } from "./Strip";
 
 type Full = Edit & { project: Project };
 const working = (e: Edit) => e.status === "processing" || e.export.status === "queued" || e.export.status === "rendering";
@@ -19,24 +21,56 @@ export const Editor = ({ id }: { id: string }) => {
   return <Ready key={data.id} edit={data} reload={reload} back={back} />;
 };
 
+const TABS = { captions: "Captions", style: "Style", cut: "Cut", media: "Media", sound: "Sound", history: "History" };
+
+/** Undo and redo. Quick changes to the same thing, such as typing, count as one step. */
+const useHistory = (first: EditSettings) => {
+  const [h, setH] = useState({ past: [] as EditSettings[], now: first, next: [] as EditSettings[] });
+  const last = useRef({ key: "", at: 0 });
+  const set = (patch: Partial<EditSettings>) => {
+    const key = Object.keys(patch).join(), at = Date.now();
+    const same = key === last.current.key && at - last.current.at < 700;
+    last.current = { key, at };
+    setH((s) => ({ past: same && s.past.length ? s.past : [...s.past.slice(-99), s.now], now: { ...s.now, ...patch }, next: [] }));
+  };
+  const undo = () => { last.current.key = ""; setH((s) => (s.past.length ? { past: s.past.slice(0, -1), now: s.past[s.past.length - 1], next: [s.now, ...s.next] } : s)); };
+  const redo = () => { last.current.key = ""; setH((s) => (s.next.length ? { past: [...s.past, s.now], now: s.next[0], next: s.next.slice(1) } : s)); };
+  return { settings: h.now, set, undo, redo, canUndo: h.past.length > 0, canRedo: h.next.length > 0 };
+};
+
 const Ready = ({ edit, reload, back }: { edit: Full; reload: () => Promise<Full | undefined>; back: React.ReactNode }) => {
   const { project } = edit;
   const template = getTemplate(edit.templateId);
-  const [settings, setSettings] = useState<EditSettings>(edit.settings);
+  const { settings, set, undo, redo, canUndo, canRedo } = useHistory(edit.settings);
+  const [saved, setSaved] = useState(edit.settings);
   const [version, setVersion] = useState(edit.version);
-  const [dirty, setDirty] = useState(false);
-  const [tab, setTab] = useState<"captions" | "style">("captions");
+  const dirty = settings !== saved;
+  const [tab, setTab] = useState<keyof typeof TABS>("captions");
+  const assets = useAssets();
   const [note, setNote] = useState<{ bad?: boolean; text: string }>();
   const [wantFile, setWantFile] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [busy, setBusy] = useState(false);
   const player = useRef<PlayerRef>(null);
-  const src = useRef(project.preview!).current; // a refreshed link must not restart the player
+  const { preview, clean } = useRef(project).current; // a refreshed link must not restart the player
 
-  const change = (patch: Partial<EditSettings>) => { setSettings((s) => ({ ...s, ...patch })); setDirty(true); setNote(undefined); };
+  const change = (patch: Partial<EditSettings>) => { set(patch); setNote(undefined); };
   const style = (patch: Partial<CaptionStyle>) => change({ style: { ...settings.style, ...patch } });
-  const timeline = useMemo(() => buildTimeline({ ...settings, durationInSeconds: project.duration }), [settings.words, settings.pace, settings.typed, project.duration]);
-  const inputProps = useMemo(() => ({ ...settings, templateId: edit.templateId, src: new URL(src, location.href).href, sourceWidth: project.width, sourceHeight: project.height, durationInSeconds: project.duration }), [settings]);
+  const timeline = useMemo(() => buildTimeline({ ...settings, durationInSeconds: project.duration }), [settings.words, settings.pace, settings.typed, settings.cuts, project.duration]);
+  const full = (url: string) => new URL(url, location.href).href;
+  const media = useMemo<Media>(() => Object.fromEntries((assets.data ?? []).filter((a) => a.status === "ready").map((a) => [a.id, { src: full(a.src!), kind: a.kind, duration: a.duration ?? undefined }])), [assets.data]);
+  const inputProps = useMemo(() => ({ ...settings, templateId: edit.templateId, src: full(preview!), cleanSrc: clean ? full(clean) : undefined, soundBase: full("/sounds/"), media, sourceWidth: project.width, sourceHeight: project.height, durationInSeconds: project.duration }), [settings, media]);
+  const here = () => timeline.back((player.current?.getCurrentFrame() ?? 0) / FPS);
+  const size = SIZES[settings.format ?? "9:16"];
+  useEffect(() => {
+    const f = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "z" || (e.target as HTMLElement).matches("input:not([type=range], [type=checkbox]), textarea")) return;
+      e.preventDefault();
+      if (e.shiftKey) redo(); else undo();
+    };
+    addEventListener("keydown", f);
+    return () => removeEventListener("keydown", f);
+  }, []);
   useEffect(() => {
     if (!dirty) return;
     const f = (e: BeforeUnloadEvent) => e.preventDefault();
@@ -46,10 +80,11 @@ const Ready = ({ edit, reload, back }: { edit: Full; reload: () => Promise<Full 
 
   const save = async () => {
     if (!dirty) return true;
+    const sent = settings;
     try {
-      const r = await api("PUT", `/api/edits/${edit.id}`, { version, settings });
+      const r = await api("PUT", `/api/edits/${edit.id}`, { version, settings: sent });
       setVersion(r.version);
-      setDirty(false);
+      setSaved(sent);
       return true;
     } catch (e: any) { setNote({ bad: true, text: e.message }); return false; }
   };
@@ -75,6 +110,8 @@ const Ready = ({ edit, reload, back }: { edit: Full; reload: () => Promise<Full 
       <div className="row spread">
         <div className="row">{back}<h1 style={{ fontSize: 22, overflowWrap: "anywhere" }}>{project.title}</h1></div>
         <div className="row">
+          <button className="btn plain" disabled={!canUndo} onClick={undo}>Undo</button>
+          <button className="btn plain" disabled={!canRedo} onClick={redo}>Redo</button>
           <span className="soft small" role="status">{dirty ? "Unsaved changes" : "Saved"}</span>
           <button className="btn" disabled={!dirty || busy} onClick={() => act(async () => { if (await save()) await reload(); })}>Save</button>
           <button className="btn" disabled={busy} onClick={() => act(async () => { if (await save()) { await reload(); setSharing(true); } })}>Share</button>
@@ -86,18 +123,23 @@ const Ready = ({ edit, reload, back }: { edit: Full; reload: () => Promise<Full 
       <div className="editor">
         <div className="stage stack">
           <div className="stage-box">
-            <Player ref={player} component={Reel} inputProps={inputProps} durationInFrames={timeline.frames} fps={FPS} compositionWidth={1080} compositionHeight={1920} controls acknowledgeRemotionLicense style={{ width: "100%" }} />
+            <Player ref={player} component={Reel} inputProps={inputProps} durationInFrames={Math.max(1, timeline.frames)} fps={FPS} compositionWidth={size.width} compositionHeight={size.height} controls acknowledgeRemotionLicense style={{ width: "100%" }} />
           </div>
           <p className="soft small">{template.name} template. {(timeline.frames / FPS).toFixed(1)} seconds{timeline.frames < project.duration * FPS - 2 ? `, cut from ${project.duration.toFixed(1)}` : ""}.</p>
         </div>
         <div className="card stack">
           <div className="tabs" role="tablist">
-            {(["captions", "style"] as const).map((t) => <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>{t === "captions" ? "Captions" : "Style"}</button>)}
+            {(Object.keys(TABS) as (keyof typeof TABS)[]).map((t) => <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>{TABS[t]}</button>)}
           </div>
           {tab === "captions" ? <Captions settings={settings} change={change} duration={project.duration} hasAudio={project.hasAudio} seek={(w) => {
-            const kept = settings.words.filter((x) => !x.cut).indexOf(w);
-            if (kept >= 0) { player.current?.pause(); player.current?.seekTo(Math.min(timeline.frames - 1, Math.ceil(timeline.words[kept].start * FPS))); }
-          }} /> : (<>
+            if (w.cut) return;
+            player.current?.pause();
+            player.current?.seekTo(Math.min(timeline.frames - 1, Math.ceil(timeline.move(w.start) * FPS)));
+          }} /> : tab === "cut" ? <Cuts settings={settings} change={change} here={here} duration={project.duration} />
+            : tab === "media" ? <MediaTab settings={settings} change={change} here={here} assets={assets.data ?? []} reload={assets.reload} />
+            : tab === "sound" ? <SoundTab settings={settings} change={change} assets={assets.data ?? []} reload={assets.reload} canClean={!!clean} />
+            : tab === "history" ? <HistoryTab id={edit.id} version={version} restore={(x) => change(x)} /> : (<>
+            <fieldset className="field" style={{ border: 0, padding: 0, margin: 0 }}><legend style={{ padding: 0, marginBottom: 6 }}>Video size</legend><div className="row">{(Object.keys(SIZES) as Format[]).map((f) => <button key={f} className="btn" aria-pressed={(settings.format ?? "9:16") === f} onClick={() => change({ format: f })}>{f}</button>)}</div><span className="hint">{{ "9:16": "Reels, TikTok and Shorts", "4:5": "Instagram feed", "1:1": "Square posts", "16:9": "YouTube and websites" }[settings.format ?? "9:16"]}</span></fieldset>
             <label className="field">Title at the start<input value={settings.title} maxLength={120} onChange={(e) => change({ title: e.target.value })} /><span className="hint">Leave empty for no title</span></label>
             <label className="field">Caption size<input type="range" min={36} max={130} value={settings.style.size ?? template.font.size} onChange={(e) => style({ size: +e.target.value })} /></label>
             <label className="field">Caption height<input type="range" min={10} max={90} value={100 - Math.round((settings.style.y ?? template.captionY) * 100)} onChange={(e) => style({ y: (100 - +e.target.value) / 100 })} /></label>
@@ -106,10 +148,12 @@ const Ready = ({ edit, reload, back }: { edit: Full; reload: () => Promise<Full 
               <label className="field">Highlight colour<input type="color" value={settings.style.activeColor ?? template.colors.active} onChange={(e) => style({ activeColor: e.target.value })} /></label>
             </div>
             <label className="check"><input type="checkbox" checked={settings.style.uppercase ?? template.font.uppercase} onChange={(e) => style({ uppercase: e.target.checked })} />Capital letters</label>
+            {settings.logoId && <label className="check"><input type="checkbox" checked onChange={() => change({ logoId: null })} />Show my logo</label>}
             <div><button className="btn" onClick={() => change({ style: {} })}>Reset to template style</button></div>
           </>)}
         </div>
       </div>
+      <Strip settings={settings} timeline={timeline} media={media} player={player} templateId={edit.templateId} />
       {sharing && <ShareBox edit={edit} close={() => { setSharing(false); void reload(); }} />}
     </main>
   );
@@ -128,7 +172,9 @@ const Captions = ({ settings, change, duration, hasAudio, seek }: { settings: Ed
     <label className="field">Your captions<textarea rows={6} value={text} onChange={(e) => setText(e.target.value)} placeholder="Red blood cells carry oxygen around your body." /><span className="hint">They are spread evenly from the start of the video.</span></label>
     <div className="row"><button className="btn main" disabled={!text.trim()} onClick={() => { change({ words: wordsFromText(text, duration), typed: true }); setTyping(false); setAt(undefined); }}>Add captions</button>{words.length > 0 && <button className="btn" onClick={() => setTyping(false)}>Cancel</button>}</div>
   </>);
+  const slips = settings.typed ? [] : findSlips(words);
   return (<>
+    {slips.length > 0 && <div className="note row spread"><span>Found {slips.length} filler or repeated {slips.length === 1 ? "word" : "words"}: {slips.slice(0, 6).map((i) => words[i].text).join(", ")}{slips.length > 6 ? " and more" : ""}</span><button className="btn" onClick={() => change({ words: words.map((x, i) => (slips.includes(i) ? { ...x, cut: true } : x)) })}>Cut them</button></div>}
     <p className="soft small">{settings.typed ? "Select a word to change it." : "Select a word to fix it, highlight it, or cut it out of the video."}</p>
     <div className="words">{words.map((x, i) => <button key={i} className={`word ${x.key ? "key" : ""} ${x.cut ? "cut" : ""} ${i === at ? "on" : ""}`} aria-pressed={i === at} onClick={() => { setAt(i); seek(x); }}>{x.text}</button>)}</div>
     {w && (
@@ -143,6 +189,70 @@ const Captions = ({ settings, change, duration, hasAudio, seek }: { settings: Ed
     {settings.typed ? <div><button className="btn" onClick={() => { setText(words.map((x) => x.text).join(" ")); setTyping(true); }}>Retype captions</button></div> : (
       <label className="field">Remove silences<select value={settings.pace} onChange={(e) => change({ pace: e.target.value as Pace })}><option value="off">Keep all silences</option><option value="natural">Natural: only long pauses</option><option value="fast">Fast: shorter pauses too</option><option value="extra-fast">Extra fast: almost every pause</option></select></label>
     )}
+  </>);
+};
+
+type TabProps = { settings: EditSettings; change: (p: Partial<EditSettings>) => void };
+const time = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
+
+const Cuts = ({ settings, change, here, duration }: TabProps & { here: () => number; duration: number }) => {
+  const [from, setFrom] = useState<number>();
+  const cuts = settings.cuts ?? [];
+  const add = (r: Range) => { if (r.end - r.start > 0.05) change({ cuts: [...cuts, { start: +r.start.toFixed(3), end: +r.end.toFixed(3) }] }); setFrom(undefined); };
+  return (<>
+    <p className="soft small">Pause the video where you want to cut, then choose what to remove.</p>
+    <div className="row">
+      <button className="btn" onClick={() => add({ start: 0, end: here() })}>Remove everything before</button>
+      <button className="btn" onClick={() => add({ start: here(), end: duration })}>Remove everything after</button>
+    </div>
+    <div className="row">
+      {from === undefined ? <button className="btn" onClick={() => setFrom(here())}>Start a cut here</button>
+        : <><button className="btn main" onClick={() => { const h = here(); add({ start: Math.min(from, h), end: Math.max(from, h) }); }}>End the cut here</button><button className="btn plain" onClick={() => setFrom(undefined)}>Cancel</button><span className="small">Starts at {time(from)} of your upload</span></>}
+    </div>
+    {cuts.length > 0 && <div className="stack" style={{ gap: 4 }}><strong className="small">Removed sections</strong>{cuts.map((c, i) => <div key={i} className="row spread small"><span>{time(c.start)} to {time(c.end)} of your upload</span><button className="btn plain" onClick={() => change({ cuts: cuts.filter((_, k) => k !== i) })}>Put back</button></div>)}</div>}
+    <label className="field">Where parts join<select value={settings.joins ?? "none"} onChange={(e) => change({ joins: e.target.value as "none" })}><option value="none">Straight cut</option><option value="zoom">Slight zoom, hides jumps</option><option value="flash">White flash</option></select></label>
+  </>);
+};
+
+const MediaTab = ({ settings, change, here, assets, reload }: TabProps & { here: () => number; assets: Asset[]; reload: () => void }) => {
+  const inserts = settings.inserts ?? [];
+  const name = (id: string) => assets.find((a) => a.id === id)?.name ?? "Deleted file";
+  const edit = (id: string, patch: object) => change({ inserts: inserts.map((x) => (x.id === id ? { ...x, ...patch } : x)) });
+  return (<>
+    <p className="soft small">Pause the video where an image or clip should appear, then add it. Your sound keeps playing underneath.</p>
+    {inserts.map((x) => (
+      <div key={x.id} className="card stack" style={{ background: "var(--bg)", gap: 10 }}>
+        <div className="row spread"><strong className="cutoff">{name(x.assetId)}</strong><button className="btn plain danger" onClick={() => change({ inserts: inserts.filter((y) => y.id !== x.id) })}>Remove</button></div>
+        <label className="field">Shown for {x.duration.toFixed(1)} seconds<input type="range" min={0.5} max={Math.min(15, assets.find((a) => a.id === x.assetId)?.duration ?? 15)} step={0.1} value={x.duration} onChange={(e) => edit(x.id, { duration: +e.target.value })} /></label>
+        <div><button className="btn" onClick={() => edit(x.id, { start: here() })}>Move to where the video is paused</button></div>
+      </div>
+    ))}
+    <strong className="small">Your images and clips</strong>
+    {assets.filter((a) => a.kind !== "audio").map((a) => <FileRow key={a.id} a={a} reload={reload}><button className="btn" onClick={() => change({ inserts: [...inserts, { id: crypto.randomUUID(), assetId: a.id, start: here(), duration: Math.min(3, a.duration ?? 3) }] })}>Add here</button></FileRow>)}
+    <AddFile type="visual" label="Upload an image or clip" added={reload} />
+  </>);
+};
+
+const SoundTab = ({ settings, change, assets, reload, canClean }: TabProps & { assets: Asset[]; reload: () => void; canClean: boolean }) => (<>
+  <label className="check"><input type="checkbox" disabled={!canClean} checked={!!settings.clean && canClean} onChange={(e) => change({ clean: e.target.checked })} /><span>Remove background noise and even out the volume{!canClean && <span className="soft small"><br />This video has no sound to clean.</span>}</span></label>
+  <label className="check"><input type="checkbox" checked={!!settings.sounds} onChange={(e) => change({ sounds: e.target.checked })} />Sound effects on highlighted words and images</label>
+  <strong className="small">Background music</strong>
+  {settings.music && <div className="card stack" style={{ background: "var(--bg)", gap: 10 }}>
+    <div className="row spread"><strong className="cutoff">{assets.find((a) => a.id === settings.music!.assetId)?.name ?? "Deleted file"}</strong><button className="btn plain danger" onClick={() => change({ music: null })}>Remove</button></div>
+    <label className="field">Music volume<input type="range" min={0} max={1} step={0.05} value={settings.music.volume} onChange={(e) => change({ music: { ...settings.music!, volume: +e.target.value } })} /><span className="hint">It gets quieter while someone speaks.</span></label>
+  </div>}
+  {assets.filter((a) => a.kind === "audio" || a.status !== "ready").map((a) => <FileRow key={a.id} a={a} reload={reload}><button className="btn" onClick={() => change({ music: { assetId: a.id, volume: settings.music?.volume ?? 0.5 } })}>Use</button></FileRow>)}
+  <AddFile type="audio" label="Upload music" added={reload} />
+</>);
+
+const HistoryTab = ({ id, version, restore }: { id: string; version: number; restore: (s: EditSettings) => void }) => {
+  const { data, error, reload } = useLoad<{ version: number; settings: EditSettings; createdAt: string }[]>(`/api/edits/${id}/versions`);
+  useEffect(() => { void reload(); }, [version]);
+  if (error) return <p className="note bad">{error.message}</p>;
+  const blank: Partial<EditSettings> = { format: undefined, cuts: undefined, inserts: undefined, music: undefined, clean: undefined, sounds: undefined, joins: undefined, logoId: undefined };
+  return (<>
+    <p className="soft small">Every save is kept, up to the last 50. Going back does not lose anything: it becomes a new version when you save.</p>
+    {data?.map((v) => <div key={v.version} className="row spread"><span>{v.version === 1 ? "First edit" : `Version ${v.version}`}<span className="soft small"> {new Date(v.createdAt).toLocaleString()}</span></span>{v.version === version ? <span className="soft small">Saved version</span> : <button className="btn" onClick={() => restore({ ...blank, ...v.settings })}>Go back to this</button>}</div>)}
   </>);
 };
 

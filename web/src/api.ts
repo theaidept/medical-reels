@@ -32,8 +32,8 @@ export const useLoad = <T,>(url: string, busy?: (d: T) => boolean) => {
 
 export const go = (to: string) => { history.pushState(null, "", to); dispatchEvent(new PopStateEvent("popstate")); scrollTo(0, 0); };
 
-export type Me = { email: string; dictionary: string[]; credits: number };
-export type Project = { id: string; title: string; status: "preparing" | "ready" | "failed"; failure?: string; createdAt: string; width: number; height: number; duration: number; hasAudio: boolean; thumb?: string; preview?: string };
+export type Me = { email: string; dictionary: string[]; credits: number; brand: { logoId?: string | null; textColor?: string | null; activeColor?: string | null } };
+export type Project = { id: string; title: string; status: "preparing" | "ready" | "failed"; failure?: string; createdAt: string; width: number; height: number; duration: number; hasAudio: boolean; thumb?: string; preview?: string; clean?: string };
 export type Share = { url: string; enabled: boolean; allowDownload: boolean };
 export type Edit = { id: string; templateId: string; credits: number; status: "processing" | "ready" | "failed"; failure?: string; settings: EditSettings; version: number; createdAt: string; export: { status: "none" | "queued" | "rendering" | "ready" | "failed"; progress: number; current: boolean }; share: Share | null };
 export type TemplateCard = { id: string; name: string; description: string; credits: number; accent: string };

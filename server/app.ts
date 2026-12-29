@@ -15,6 +15,7 @@ import { checkPassword, createSession, endSession, hashPassword, SESSION_DAYS, u
 import { config, packs, root } from "./config";
 import { addCredits, balance, startEdit, UserError } from "./credits";
 import { enqueue, one, pool, transaction, type Db } from "./db";
+import { buildTimeline } from "../src/timing";
 import { file, mediaUrl, validMedia } from "./media";
 
 const COOKIE = "session";
@@ -27,7 +28,13 @@ const settingsSchema = z.object({
   pace: z.enum(["off", "natural", "fast", "extra-fast"]),
   style: z.object({ size: z.number().min(36).max(130), textColor: colour, activeColor: colour, uppercase: z.boolean(), y: z.number().min(0.1).max(0.9) }).partial(),
   words: z.array(z.object({ text: z.string().min(1).max(80), start: z.number().min(0), end: z.number().min(0), key: z.boolean().optional(), cut: z.boolean().optional() })).max(5000),
+  format: z.enum(["9:16", "4:5", "1:1", "16:9"]).optional(),
+  cuts: z.array(z.object({ start: z.number().min(0), end: z.number().min(0) }).refine((c) => c.end > c.start)).max(200).optional(),
+  inserts: z.array(z.object({ id: z.string().max(40), assetId: z.uuid(), start: z.number().min(0).max(400), duration: z.number().min(0.5).max(60) })).max(100).optional(),
+  music: z.object({ assetId: z.uuid(), volume: z.number().min(0).max(1) }).nullable().optional(),
+  clean: z.boolean().optional(), sounds: z.boolean().optional(), joins: z.enum(["none", "zoom", "flash"]).optional(), logoId: z.uuid().nullable().optional(),
 });
+const brandSchema = z.object({ logoId: z.uuid().nullable(), textColor: colour.nullable(), activeColor: colour.nullable() });
 
 const queueExport = async (db: Db, editId: string) => {
   const r = await db.query("update edits set export_status='queued', export_version=version, export_progress=0 where id=$1 and status='ready' and not (export_version is not distinct from version and export_status in ('queued','rendering','ready'))", [editId]);
@@ -35,14 +42,15 @@ const queueExport = async (db: Db, editId: string) => {
 };
 const projectView = (p: any) => ({
   id: p.id, title: p.title, status: p.status, failure: p.failure, createdAt: p.created_at, width: p.width, height: p.height, duration: p.duration, hasAudio: p.has_audio,
-  thumb: p.thumb_key && mediaUrl(p.thumb_key), preview: p.preview_key && mediaUrl(p.preview_key),
+  thumb: p.thumb_key && mediaUrl(p.thumb_key), preview: p.preview_key && mediaUrl(p.preview_key), clean: p.clean_key && mediaUrl(p.clean_key),
 });
 const editView = (e: any) => ({
   id: e.id, templateId: e.template_id, credits: e.credits, status: e.status, failure: e.failure, settings: e.settings, version: e.version, createdAt: e.created_at,
   export: { status: e.export_status, progress: e.export_progress, current: e.export_version === e.version && e.export_status === "ready" },
   share: e.token ? { url: `${config.publicUrl}/p/${e.token}`, enabled: e.enabled, allowDownload: e.allow_download } : null,
 });
-const EDIT = "select e.*, s.token, s.enabled, s.allow_download, p.title as project_title from edits e join projects p on p.id = e.project_id left join share_links s on s.edit_id = e.id";
+const assetView = (a: any) => ({ id: a.id, name: a.name, status: a.status, failure: a.failure, kind: a.kind, duration: a.duration, src: a.preview_key && mediaUrl(a.preview_key), thumb: a.thumb_key && mediaUrl(a.thumb_key) });
+const EDIT = "select e.*, s.token, s.enabled, s.allow_download, p.title as project_title, p.duration as project_duration from edits e join projects p on p.id = e.project_id left join share_links s on s.edit_id = e.id";
 
 export const buildApp = async () => {
   const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "warn" }, trustProxy: config.production, bodyLimit: 2 * 1024 * 1024 });
@@ -114,11 +122,48 @@ export const buildApp = async () => {
   });
   app.get("/api/me", async (req) => {
     const u = await user(req);
-    return { email: u.email, dictionary: u.dictionary, credits: await balance(pool, u.id) };
+    return { email: u.email, dictionary: u.dictionary, brand: u.brand, credits: await balance(pool, u.id) };
   });
   app.put("/api/dictionary", async (req) => {
     const { terms } = z.object({ terms: z.array(z.string().trim().min(1).max(60)).max(200) }).parse(req.body);
     await pool.query("update users set dictionary=$2 where id=$1", [(await user(req)).id, terms]);
+    return { ok: true };
+  });
+
+  app.put("/api/brand", async (req) => {
+    const brand = brandSchema.parse(req.body);
+    await pool.query("update users set brand=$2 where id=$1", [(await user(req)).id, JSON.stringify(brand)]);
+    return { ok: true };
+  });
+
+  // The customer's own images, clips and music
+  app.get("/api/assets", async (req) => (await pool.query("select * from assets where user_id=$1 order by created_at desc", [(await user(req)).id])).rows.map(assetView));
+  app.post("/api/assets", async (req) => {
+    const u = await user(req);
+    if ((await one(pool, "select count(*) as n from assets where user_id=$1", [u.id])).n >= 200) throw new UserError(409, "too_many", "You can keep up to 200 files. Delete some you no longer need.");
+    const part = await req.file({ limits: { fileSize: 200 * 1024 * 1024 } });
+    if (!part) throw new UserError(400, "no_file", "Choose a file to upload.");
+    if ((part.fields.permission as any)?.value !== "yes") throw new UserError(400, "permission", "Please confirm that you have the right to use this file.");
+    const aid = randomUUID();
+    await fs.mkdir(file(`a/${aid}`), { recursive: true });
+    try {
+      await pipeline(part.file, createWriteStream(file(`a/${aid}/upload`)));
+      if (part.file.truncated) throw new UserError(413, "too_large", "This file is larger than 200 MB.");
+      await transaction(async (db) => {
+        await db.query("insert into assets (id, user_id, name) values ($1,$2,$3)", [aid, u.id, path.basename(part.filename ?? "").slice(0, 100) || "File"]);
+        await enqueue(db, "asset", aid);
+      });
+    } catch (e) {
+      await fs.rm(file(`a/${aid}`), { recursive: true, force: true });
+      throw e;
+    }
+    return { id: aid };
+  });
+  app.delete("/api/assets/:id", async (req) => {
+    const aid = id.parse(req.params).id;
+    const r = await pool.query("delete from assets where id=$1 and user_id=$2", [aid, (await user(req)).id]);
+    if (!r.rowCount) throw new UserError(404, "not_found", "That file was not found.");
+    await fs.rm(file(`a/${aid}`), { recursive: true, force: true });
     return { ok: true };
   });
 
@@ -221,13 +266,18 @@ export const buildApp = async () => {
     const e = await ownEdit(req);
     const b = z.object({ version: z.number().int(), settings: settingsSchema }).parse(req.body);
     if (b.settings.words.length && b.settings.words.every((w) => w.cut)) throw new UserError(400, "all_cut", "Keep at least one word in the video.");
+    if (buildTimeline({ ...b.settings, durationInSeconds: e.project_duration }).frames < 30) throw new UserError(400, "all_cut", "Keep at least 1 second of the video.");
     return transaction(async (db) => {
       const r = await db.query("update edits set settings=$3, version=version+1 where id=$1 and version=$2 and status='ready' returning version", [e.id, b.version, JSON.stringify(b.settings)]);
       if (!r.rowCount) throw new UserError(409, "stale", "This edit was changed in another tab. Reload the page to see the latest version.");
+      await db.query("insert into edit_versions (edit_id, version, settings) values ($1,$2,$3)", [e.id, r.rows[0].version, JSON.stringify(b.settings)]);
+      await db.query("delete from edit_versions where edit_id=$1 and version <= $2", [e.id, r.rows[0].version - 50]);
       if (e.enabled) await queueExport(db, e.id); // people with the link always get the latest saved version
       return { version: r.rows[0].version as number };
     });
   });
+  app.get("/api/edits/:id/versions", async (req) =>
+    (await pool.query(`select version, settings, created_at as "createdAt" from edit_versions where edit_id=$1 order by version desc`, [(await ownEdit(req)).id])).rows);
   app.post("/api/edits/:id/export", async (req) => {
     const e = await ownEdit(req);
     await transaction((db) => queueExport(db, e.id));
@@ -286,7 +336,7 @@ export const buildApp = async () => {
   const web = path.join(root, "dist-web");
   if (existsSync(web)) await app.register(fastifyStatic, { root: web, decorateReply: false });
   app.setNotFoundHandler(async (req, reply) => {
-    if (req.method !== "GET" || /^\/(api|media|assets|templates)\//.test(req.url)) return reply.code(404).send({ code: "not_found", message: "Not found." });
+    if (req.method !== "GET" || /^\/(api|media|assets|templates|sounds)\//.test(req.url)) return reply.code(404).send({ code: "not_found", message: "Not found." });
     if (req.url.startsWith("/p/")) reply.header("x-robots-tag", "noindex, nofollow").header("referrer-policy", "no-referrer");
     return reply.type("text/html").send(await fs.readFile(path.join(web, "index.html"), "utf8"));
   });

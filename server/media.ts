@@ -53,7 +53,7 @@ const TAGS = ["-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries",
 const ff = (args: string[]) => run("ffmpeg", ["-y", "-loglevel", "error", ...args], { timeout: 20 * 60_000, maxBuffer: 1e7 });
 
 /** A steady 30 fps 1080p copy for exports, and a light 720p copy for the browser preview. */
-export const transcode = async (input: string, p: Probe, master: string, preview: string, thumb: string) => {
+export const transcode = async (input: string, p: Probe, master: string, preview: string, thumb: string, clean?: string) => {
   const m = fit(p.width, p.height, 1080), s = fit(p.width, p.height, 720);
   const colour = p.hdr
     ? "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
@@ -65,6 +65,33 @@ export const transcode = async (input: string, p: Probe, master: string, preview
   // Browsers round seek times. Moving frames 0.13 ms earlier stops a paused preview showing the frame before.
   await ff(["-i", tmp, "-c", "copy", "-video_track_timescale", "15360", "-bsf:v", "setts=pts='if(gt(PTS,0),PTS-2,PTS)':dts=DTS-2", "-movflags", "+faststart", preview]);
   await ff(["-ss", String(Math.min(1, p.duration / 2)), "-i", preview, "-frames:v", "1", "-vf", "scale=360:-2", thumb]);
+  if (clean && p.hasAudio) await ff(["-i", master, "-vn", "-af", "highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11,afftdn=nr=24:nf=-25", "-c:a", "aac", "-ar", "48000", "-b:a", "160k", "-movflags", "+faststart", clean]);
   const { stdout } = await run("ffprobe", ["-v", "error", "-select_streams", "v", "-show_entries", "stream=duration", "-of", "csv=p=0", master]);
   return { ...m, duration: Number(stdout) };
+};
+
+/** Prepares a customer's own image, clip or music. `dir` is where the files go. */
+export const prepareAsset = async (input: string, dir: string) => {
+  let info: any;
+  const bad = new UserError(422, "bad_format", "We could not read this file. Use a JPG, PNG, WebP, MP4, MOV, MP3, M4A or WAV.");
+  try { info = JSON.parse((await run("ffprobe", ["-v", "error", ...SAFE, "-show_format", "-show_streams", "-of", "json", input], { timeout: 60_000, maxBuffer: 1e7 })).stdout); } catch { throw bad; }
+  const key = (n: string) => `${dir}/${n}`;
+  const format: string = info.format.format_name;
+  const picture = info.streams.find((s: any) => s.codec_type === "video" && !s.disposition?.attached_pic);
+  if (picture && /^(png|jpeg|webp|bmp)_pipe$|^image2$/.test(format)) {
+    if (picture.width * picture.height > 60e6) throw new UserError(422, "too_large", "This image is too large. Use one under 60 megapixels.");
+    await ff([...SAFE, "-i", input, "-frames:v", "1", "-vf", "scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease", "-c:v", "libwebp", "-quality", "90", file(key("image.webp"))]);
+    return { kind: "image" as const, master: key("image.webp"), preview: key("image.webp"), thumb: key("image.webp"), duration: null };
+  }
+  if (picture) {
+    const p = await probe(input);
+    if (p.duration > 60.5) throw new UserError(422, "too_long", "Clips can be up to 1 minute long.");
+    const out = await transcode(input, p, file(key("master.mp4")), file(key("preview.mp4")), file(key("thumb.jpg")));
+    return { kind: "video" as const, master: key("master.mp4"), preview: key("preview.mp4"), thumb: key("thumb.jpg"), duration: out.duration };
+  }
+  const duration = Number(info.format.duration);
+  if (!info.streams.some((s: any) => s.codec_type === "audio") || !(duration > 0) || !/mp3|wav|mp4|mov|flac|ogg|aac|matroska/.test(format)) throw bad;
+  if (duration > 600) throw new UserError(422, "too_long", "Music can be up to 10 minutes long.");
+  await ff([...SAFE, "-i", input, "-map", "0:a:0", "-vn", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k", "-movflags", "+faststart", file(key("audio.m4a"))]);
+  return { kind: "audio" as const, master: key("audio.m4a"), preview: key("audio.m4a"), thumb: null, duration };
 };

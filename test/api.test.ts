@@ -14,7 +14,8 @@ const { pool, migrate, one } = await import("../server/db");
 const { buildApp } = await import("../server/app");
 const { failEdit } = await import("../server/credits");
 const { config } = await import("../server/config");
-const { probe, mediaUrl } = await import("../server/media");
+const { probe, mediaUrl, prepareAsset } = await import("../server/media");
+const { mediaFor } = await import("../server/worker");
 const { default: Stripe } = await import("stripe");
 
 let app: Awaited<ReturnType<typeof buildApp>>;
@@ -143,4 +144,31 @@ it("needs a real password and gives the same answer for unknown emails", async (
   await post("/api/signup", { email: "x@example.com", password: "long enough password" });
   const a = await post("/api/login", { email: "x@example.com", password: "wrong" }), b = await post("/api/login", { email: "nobody@example.com", password: "wrong" });
   expect([a.statusCode, a.body]).toEqual([401, b.body]);
+});
+it("keeps files, brands and versions private, and saves every version", async () => {
+  const a = await person(), b = await person(), e = await readyEdit(a);
+  const aid = (await one(pool, "insert into assets (user_id,name,status,kind,master_key,preview_key) values ($1,'x.png','ready','image','a/x/image.webp','a/x/image.webp') returning id", [a.uid])).id;
+  expect((await a.call("GET", "/api/assets")).json()).toHaveLength(1);
+  expect((await b.call("GET", "/api/assets")).json()).toHaveLength(0);
+  expect((await b.call("DELETE", `/api/assets/${aid}`)).statusCode).toBe(404);
+  expect((await b.call("GET", `/api/edits/${e}/versions`)).statusCode).toBe(404);
+  // Another customer's file id can be saved, but must never give access to the file.
+  const theirs = await (async () => { await pool.query("update users set brand='{}'"); return readyEdit(b); })();
+  await b.call("PUT", `/api/edits/${theirs}`, { version: 1, settings: { ...settings, logoId: aid, inserts: [{ id: "1", assetId: aid, start: 0, duration: 1 }] } });
+  expect(await mediaFor(b.uid, { ...settings, pace: "off", logoId: aid })).toEqual({});
+  expect(Object.keys(await mediaFor(a.uid, { ...settings, pace: "off", logoId: aid }))).toEqual([aid]);
+  await a.call("PUT", `/api/edits/${e}`, { version: 1, settings: { ...settings, title: "Second" } });
+  await a.call("PUT", `/api/edits/${e}`, { version: 2, settings: { ...settings, title: "Third" } });
+  expect((await a.call("GET", `/api/edits/${e}/versions`)).json().map((v: any) => v.settings.title)).toEqual(["Third", "Second"]);
+  expect((await a.call("PUT", `/api/edits/${e}`, { version: 3, settings: { ...settings, cuts: [{ start: 0, end: 7.9 }] } })).json().code).toBe("all_cut");
+});
+it("prepares images, clips and music, and refuses other files", async () => {
+  const f = (x: string) => path.join(dir, x);
+  const make = (name: string, ...args: string[]) => { execFileSync("ffmpeg", ["-y", "-loglevel", "error", ...args, f(name)]); return f(name); };
+  for (const d of ["a1", "a2", "a3", "a4"]) await fs.mkdir(f(d));
+  expect(await prepareAsset(make("i.png", "-f", "lavfi", "-i", "color=red:s=3000x1000:d=1", "-frames:v", "1"), "a1")).toMatchObject({ kind: "image" });
+  expect(await prepareAsset(make("c.mp4", "-f", "lavfi", "-i", "color=blue:s=320x240:d=2"), "a2")).toMatchObject({ kind: "video", duration: 2 });
+  expect(await prepareAsset(make("m.mp3", "-f", "lavfi", "-i", "sine=d=3"), "a3")).toMatchObject({ kind: "audio" });
+  await fs.writeFile(f("bad.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>");
+  await expect(prepareAsset(f("bad.svg"), "a4")).rejects.toMatchObject({ code: "bad_format" });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildTimeline, wordsFromText, zoomTimes } from "../src/timing";
+import { buildTimeline, findSlips, wordsFromText, zoomTimes } from "../src/timing";
 import type { Word } from "../src/types";
 
 const words: Word[] = [
@@ -48,4 +48,25 @@ it("spreads typed captions inside the video", () => {
 });
 it("keeps zooms at least 2 seconds apart", () => {
   expect(zoomTimes(words.map((w) => ({ ...w, key: true })), 6)).toEqual([1, 4]);
+});
+describe("sections cut by hand", () => {
+  it("cuts a section, drops its captions, and maps times both ways", () => {
+    const t = buildTimeline({ ...base, pace: "off", cuts: [{ start: 1.45, end: 3 }] });
+    expect(t.words.map((w) => w.text)).toEqual(["One", "three", "four."]);
+    expect(t.frames).toBe(180 - (90 - 44));
+    for (const s of [0.5, 1.2, 3.5, 5.5]) expect(t.back(t.move(s))).toBeCloseTo(s, 5);
+  });
+  it("works on footage with no speech, and with overlapping sections", () => {
+    const t = buildTimeline({ words: [], typed: false, pace: "natural", durationInSeconds: 6, cuts: [{ start: 0, end: 1 }, { start: 0.5, end: 2 }, { start: 5, end: 9 }] });
+    expect(t.segments).toEqual([{ from: 60, to: 150 }]);
+  });
+});
+it("finds ums, repeated words and false starts, but keeps real repeats", () => {
+  const say = (s: string) => s.split(" ").map((text, i) => ({ text, start: i, end: i + 0.9 }));
+  const found = (s: string) => { const w = say(s); return findSlips(w).map((i) => w[i].text).join(" "); };
+  expect(found("Um statins are uh safe")).toBe("Um uh");
+  expect(found("Statins are the statins are the most used")).toBe("Statins are the");
+  expect(found("take take two two pills it is very very safe")).toBe("take two");
+  expect(found("the pain the pain the pain stops")).toBe("the pain the pain");
+  expect(found("A normal careful sentence")).toBe("");
 });

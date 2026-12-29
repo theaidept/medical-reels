@@ -63,3 +63,20 @@ td:last-child, th:last-child { text-align: right; font-variant-numeric: tabular-
 .public video { width: min(100%, 400px); max-height: 74vh; border-radius: 16px; background: #0b1220; }
 @media (max-width: 760px) { .editor { grid-template-columns: minmax(0, 1fr); } .editor .stage { position: static; max-width: 300px; margin: 0 auto; width: 100%; } .page { padding: 24px 16px 60px; } .top { padding: 12px 16px; gap: 10px; } .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; } .top .email { display: none; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+.btn[aria-pressed=true] { border-color: var(--brand); background: var(--brand-soft); }
+.tabs { overflow-x: auto; }
+.tabs button { flex: none; }
+.cutoff { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bad-text { color: var(--bad); }
+.file { display: flex; align-items: center; gap: 12px; }
+.file img, .file .blank { width: 48px; height: 48px; border-radius: 8px; object-fit: cover; background: var(--line); flex: none; }
+.strip { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 10px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r); padding: 14px; cursor: pointer; }
+.strip .names { display: grid; gap: 4px; font-size: 13px; color: var(--soft); }
+.strip .names span, .strip .rows > div:not(.head) { height: 26px; line-height: 26px; }
+.strip .rows { position: relative; display: grid; gap: 4px; }
+.strip .rows > div:not(.head) { position: relative; background: var(--bg); border-radius: 6px; }
+.strip .rows span { position: absolute; top: 0; height: 26px; border-radius: 5px; overflow: hidden; white-space: nowrap; font-size: 12px; padding: 0 5px; border-right: 2px solid var(--card); }
+.strip .c { background: #dcefeb; } .strip .i { background: #f5dfb8; } .strip .v { background: #2d6b62; } .strip .m { background: #d9d4ee; }
+.strip .head { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--bad); pointer-events: none; }
+@media (max-width: 760px) { .top .btn.plain { padding: 0 2px; } .top { flex-wrap: wrap; } }

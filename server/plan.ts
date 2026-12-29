@@ -32,6 +32,9 @@ export const markKeyWords = (words: Word[], terms: string[]): Word[] => {
   return words.map((w, i) => (chosen.includes(i) ? { ...w, key: true } : w));
 };
 
-export const firstSettings = (templateId: string, projectTitle: string, words: Word[], terms: string[]): EditSettings => ({
-  title: projectTitle, words: markKeyWords(words, terms), typed: false, pace: getTemplate(templateId).pace, style: {},
+export type Brand = { logoId?: string | null; textColor?: string | null; activeColor?: string | null };
+export const firstSettings = (templateId: string, projectTitle: string, words: Word[], terms: string[], brand: Brand = {}): EditSettings => ({
+  title: projectTitle, words: markKeyWords(words, terms), typed: false, pace: getTemplate(templateId).pace,
+  style: { ...(brand.textColor && { textColor: brand.textColor }), ...(brand.activeColor && { activeColor: brand.activeColor }) },
+  logoId: brand.logoId ?? null,
 });
