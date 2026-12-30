@@ -172,3 +172,27 @@ it("prepares images, clips and music, and refuses other files", async () => {
   await fs.writeFile(f("bad.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>");
   await expect(prepareAsset(f("bad.svg"), "a4")).rejects.toMatchObject({ code: "bad_format" });
 });
+
+it("deletes an account completely, only with the right password", async () => {
+  const a = await person(), b = await person(), v = await a.video();
+  await readyEdit(a);
+  await fs.mkdir(path.join(dir, v), { recursive: true });
+  await fs.writeFile(path.join(dir, v, "master.mp4"), "x");
+  expect((await a.call("GET", "/api/account/data")).json()).toMatchObject({ videos: [{}, {}], reels: [{}] });
+  expect((await a.call("POST", "/api/account/delete", { password: "wrong" })).statusCode).toBe(403);
+  expect((await a.call("POST", "/api/account/delete", { password: "long enough password" })).statusCode).toBe(200);
+  expect((await a.call("GET", "/api/me")).statusCode).toBe(401);
+  await expect(fs.stat(path.join(dir, v))).rejects.toThrow();
+  expect((await one(pool, "select count(*) as n from projects")).n).toBe(0);
+  expect((await b.call("GET", "/api/me")).statusCode).toBe(200);
+});
+it("saves styles, starter music and emojis, and refuses anything else", async () => {
+  const p = await person(), e = await readyEdit(p);
+  expect((await p.call("PUT", "/api/presets", { presets: [{ id: randomUUID(), name: "Mine", style: { size: 90 } }] })).statusCode).toBe(200);
+  expect((await p.call("GET", "/api/me")).json().presets[0].style).toEqual({ size: 90 });
+  const save = (version: number, x: object) => p.call("PUT", `/api/edits/${e}`, { version, settings: { ...settings, ...x } });
+  expect((await save(1, { music: { assetId: "track-calm", volume: 0.5 }, words: [{ ...words[0], emoji: "🧠" }, words[1]] })).statusCode).toBe(200);
+  expect(await mediaFor(p.uid, { ...settings, pace: "off", music: { assetId: "track-calm", volume: 1 } })).toEqual({});
+  expect((await save(2, { music: { assetId: "../../etc/passwd", volume: 0.5 } })).statusCode).toBe(400);
+  expect((await app.inject("/healthz")).json().ok).toBe(true);
+});

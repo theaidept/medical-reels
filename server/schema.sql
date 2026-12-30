@@ -91,5 +91,6 @@ create table if not exists edit_versions (
   primary key (edit_id, version)
 );
 insert into edit_versions (edit_id, version, settings) select id, version, settings from edits where settings is not null on conflict do nothing;
+alter table users add column if not exists presets jsonb not null default '[]'; -- saved caption styles
 alter table jobs drop constraint if exists jobs_kind_check;
 alter table jobs add constraint jobs_kind_check check (kind in ('prepare','edit','export','asset'));

@@ -80,3 +80,11 @@ td:last-child, th:last-child { text-align: right; font-variant-numeric: tabular-
 .strip .c { background: #dcefeb; } .strip .i { background: #f5dfb8; } .strip .v { background: #2d6b62; } .strip .m { background: #d9d4ee; }
 .strip .head { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--bad); pointer-events: none; }
 @media (max-width: 760px) { .top .btn.plain { padding: 0 2px; } .top { flex-wrap: wrap; } }
+
+.emojis { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 4px; }
+.emojis legend { font-weight: 700; font-size: 14px; margin-bottom: 6px; }
+.emojis button { width: 40px; height: 40px; font: 22px "Noto Color Emoji", sans-serif; border: 1px solid transparent; border-radius: 8px; background: none; cursor: pointer; }
+.emojis button:hover { background: var(--brand-soft); }
+.emojis button[aria-pressed=true] { border-color: var(--brand); background: var(--brand-soft); }
+.word { font-family: Inter, "Noto Color Emoji", sans-serif; }
+.strip .i { cursor: grab; touch-action: none; user-select: none; box-shadow: inset -5px 0 0 #d9b56f; }

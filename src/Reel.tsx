@@ -1,5 +1,6 @@
-import { useMemo } from "react";
-import { AbsoluteFill, Easing, Html5Audio, Img, OffthreadVideo, Sequence, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import { useEffect, useMemo, useState } from "react";
+import { AbsoluteFill, Easing, Html5Audio, Img, OffthreadVideo, Sequence, interpolate, spring, staticFile, continueRender, delayRender, useCurrentFrame, useVideoConfig } from "remotion";
+import { isLibrary } from "./library";
 import { getTemplate } from "./templates";
 import { buildTimeline, toPages, zoomTimes, type Segment, type Timeline } from "./timing";
 import type { CaptionStyle, ReelProps, Template } from "./types";
@@ -98,7 +99,8 @@ export const placeInserts = (p: ReelProps, tl: Timeline, fps: number) =>
 
 const Sounds: React.FC<{ p: ReelProps; tl: Timeline; inserts: { from: number }[] }> = ({ p, tl, inserts }) => {
   const { fps } = useVideoConfig();
-  const music = p.music ? p.media?.[p.music.assetId] : undefined;
+  const track = p.music && p.soundBase && isLibrary(p.music.assetId) ? { src: `${p.soundBase}${p.music.assetId}.m4a`, kind: "audio" } : undefined;
+  const music = p.music ? track ?? p.media?.[p.music.assetId] : undefined;
   const level = p.music?.volume ?? 0;
   // Quieter while someone speaks, and a soft ending.
   const volume = (f: number) => {
@@ -120,6 +122,22 @@ const Flashes: React.FC<{ segments: Segment[] }> = ({ segments }) => {
   return opacity ? <AbsoluteFill style={{ background: "#fff", opacity }} /> : null;
 };
 
+/** Loads the bundled emoji font only when a reel uses it, and holds the export until it is ready. */
+const useEmojiFont = (text: string) => {
+  const [handle] = useState(() => (text ? delayRender("Loading emojis") : null));
+  useEffect(() => {
+    if (!text) return;
+    void document.fonts.load('100px "Noto Color Emoji"', text).finally(() => { if (handle !== null) continueRender(handle); });
+  }, [text, handle]);
+};
+
+const EmojiAbove: React.FC<{ emoji: string; start: number }> = ({ emoji, start }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const pop = spring({ frame: frame - Math.round(start * fps), fps, config: { damping: 11, stiffness: 200 } });
+  return <div style={{ position: "absolute", bottom: "100%", left: 0, right: 0, textAlign: "center", paddingBottom: 18, fontFamily: '"Noto Color Emoji"', fontSize: 130, lineHeight: 1.1, transform: `scale(${pop})` }}>{emoji}</div>;
+};
+
 const Captions: React.FC<{ t: Template; p: ReelProps }> = ({ t, p }) => {
   const frame = useCurrentFrame();
   const { fps, height, width } = useVideoConfig();
@@ -127,9 +145,11 @@ const Captions: React.FC<{ t: Template; p: ReelProps }> = ({ t, p }) => {
   const now = frame / fps;
   const page = toPages(p.words, t.wordsPerPage).find((x) => now >= x.start && now < x.end);
   if (!page) return null;
+  const emoji = page.words.filter((w) => w.emoji && now >= w.start).pop();
   const pop = spring({ frame: frame - Math.round(page.start * fps), fps, config: { damping: 14, stiffness: 220 } });
   return (
     <div style={{ position: "absolute", left: side, right: side, top: height * t.captionY, transform: `translateY(-50%) scale(${0.86 + 0.14 * pop})`, display: "flex", justifyContent: "center" }}>
+      {emoji && <EmojiAbove key={emoji.start} emoji={emoji.emoji!} start={emoji.start} />}
       <div style={{
         display: "flex", flexWrap: "wrap", justifyContent: "center", gap: "0.1em 0.36em",
         padding: t.colors.panel ? "26px 40px" : 0, borderRadius: 28, background: t.colors.panel ?? "transparent",
@@ -186,6 +206,7 @@ export const Reel: React.FC<ReelProps> = (source) => {
   const { words, pace, typed, durationInSeconds, cuts } = source;
   const tl = useMemo(() => buildTimeline({ words, pace, typed, durationInSeconds, cuts }), [words, pace, typed, durationInSeconds, cuts]);
   const p = { ...source, words: tl.words };
+  useEmojiFont(words.map((w) => w.emoji ?? "").join(""));
   const inserts = placeInserts(source, tl, fps);
   const logo = p.logoId ? p.media?.[p.logoId] : undefined;
   return (

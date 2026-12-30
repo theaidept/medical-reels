@@ -10,6 +10,8 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import Stripe from "stripe";
 import { z } from "zod";
+import { EMOJIS } from "../src/emoji";
+import { LIBRARY } from "../src/library";
 import { templates } from "../src/templates";
 import { checkPassword, createSession, endSession, hashPassword, SESSION_DAYS, userFromToken } from "./auth";
 import { config, packs, root } from "./config";
@@ -22,16 +24,17 @@ const COOKIE = "session";
 const id = z.object({ id: z.uuid() });
 const credentials = z.object({ email: z.email().max(200).transform((e) => e.toLowerCase()), password: z.string().min(10, "Use at least 10 characters for your password.").max(200) });
 const colour = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+const styleSchema = z.object({ size: z.number().min(36).max(130), textColor: colour, activeColor: colour, uppercase: z.boolean(), y: z.number().min(0.1).max(0.9) }).partial();
 const settingsSchema = z.object({
   title: z.string().max(120),
   typed: z.boolean(),
   pace: z.enum(["off", "natural", "fast", "extra-fast"]),
-  style: z.object({ size: z.number().min(36).max(130), textColor: colour, activeColor: colour, uppercase: z.boolean(), y: z.number().min(0.1).max(0.9) }).partial(),
-  words: z.array(z.object({ text: z.string().min(1).max(80), start: z.number().min(0), end: z.number().min(0), key: z.boolean().optional(), cut: z.boolean().optional() })).max(5000),
+  style: styleSchema,
+  words: z.array(z.object({ text: z.string().min(1).max(80), start: z.number().min(0), end: z.number().min(0), key: z.boolean().optional(), cut: z.boolean().optional(), emoji: z.enum(EMOJIS).optional() })).max(5000),
   format: z.enum(["9:16", "4:5", "1:1", "16:9"]).optional(),
   cuts: z.array(z.object({ start: z.number().min(0), end: z.number().min(0) }).refine((c) => c.end > c.start)).max(200).optional(),
   inserts: z.array(z.object({ id: z.string().max(40), assetId: z.uuid(), start: z.number().min(0).max(400), duration: z.number().min(0.5).max(60) })).max(100).optional(),
-  music: z.object({ assetId: z.uuid(), volume: z.number().min(0).max(1) }).nullable().optional(),
+  music: z.object({ assetId: z.union([z.uuid(), z.enum(LIBRARY.map((t) => t.id))]), volume: z.number().min(0).max(1) }).nullable().optional(),
   clean: z.boolean().optional(), sounds: z.boolean().optional(), joins: z.enum(["none", "zoom", "flash"]).optional(), logoId: z.uuid().nullable().optional(),
 });
 const brandSchema = z.object({ logoId: z.uuid().nullable(), textColor: colour.nullable(), activeColor: colour.nullable() });
@@ -122,7 +125,7 @@ export const buildApp = async () => {
   });
   app.get("/api/me", async (req) => {
     const u = await user(req);
-    return { email: u.email, dictionary: u.dictionary, brand: u.brand, credits: await balance(pool, u.id) };
+    return { email: u.email, dictionary: u.dictionary, brand: u.brand, presets: u.presets, credits: await balance(pool, u.id) };
   });
   app.put("/api/dictionary", async (req) => {
     const { terms } = z.object({ terms: z.array(z.string().trim().min(1).max(60)).max(200) }).parse(req.body);
@@ -133,6 +136,37 @@ export const buildApp = async () => {
   app.put("/api/brand", async (req) => {
     const brand = brandSchema.parse(req.body);
     await pool.query("update users set brand=$2 where id=$1", [(await user(req)).id, JSON.stringify(brand)]);
+    return { ok: true };
+  });
+
+  app.put("/api/presets", async (req) => {
+    const { presets } = z.object({ presets: z.array(z.object({ id: z.uuid(), name: z.string().trim().min(1).max(40), style: styleSchema })).max(30) }).parse(req.body);
+    await pool.query("update users set presets=$2 where id=$1", [(await user(req)).id, JSON.stringify(presets)]);
+    return { ok: true };
+  });
+
+  // The customer's data
+  app.get("/api/account/data", async (req, reply) => {
+    const u = await user(req);
+    const all = async (sql: string) => (await pool.query(sql, [u.id])).rows;
+    reply.header("content-disposition", 'attachment; filename="medical-reels-data.json"');
+    return {
+      email: u.email, dictionary: u.dictionary, brand: u.brand, savedStyles: u.presets,
+      videos: await all("select id, title, language, duration, words, created_at from projects where user_id=$1"),
+      reels: await all("select e.id, e.project_id, e.template_id, e.credits, e.status, e.settings, e.created_at from edits e join projects p on p.id=e.project_id where p.user_id=$1"),
+      files: await all("select id, name, kind, created_at from assets where user_id=$1"),
+      credits: await all("select amount, reason, created_at from credit_entries where user_id=$1 order by id"),
+    };
+  });
+  app.post("/api/account/delete", strict, async (req, reply) => {
+    const u = await user(req);
+    const { password } = z.object({ password: z.string().max(200) }).parse(req.body);
+    const row = await one(pool, "select password_hash from users where id=$1", [u.id]);
+    if (!(await checkPassword(password, row.password_hash))) throw new UserError(403, "wrong_password", "That password is not right.");
+    const { rows } = await pool.query("select id::text as dir from projects where user_id=$1 union all select 'a/' || id from assets where user_id=$1", [u.id]);
+    await pool.query("delete from users where id=$1", [u.id]);
+    for (const { dir } of rows) await fs.rm(file(dir), { recursive: true, force: true });
+    reply.clearCookie(COOKIE, { path: "/" });
     return { ok: true };
   });
 
@@ -330,6 +364,12 @@ export const buildApp = async () => {
     const { exp, sig } = req.query as Record<string, string>;
     if (!validMedia(key, exp, sig)) throw new UserError(403, "expired", "This link has expired. Reload the page.");
     return reply.sendFile(key, { maxAge: "1h" });
+  });
+
+  // For uptime monitoring: fails when the database is down or jobs are stuck.
+  app.get("/healthz", async (_req, reply) => {
+    const { waiting } = (await one(pool, "select coalesce(extract(epoch from now() - min(run_after)), 0)::int as waiting from jobs where status='queued' and kind <> 'export' and run_after <= now()"))!;
+    return reply.code(waiting > 600 ? 503 : 200).send({ ok: waiting <= 600, oldestJobSeconds: waiting });
   });
 
   // Web app

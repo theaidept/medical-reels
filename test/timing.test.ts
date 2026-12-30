@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildTimeline, findSlips, wordsFromText, zoomTimes } from "../src/timing";
+import { addEmojis, EMOJIS } from "../src/emoji";
 import type { Word } from "../src/types";
 
 const words: Word[] = [
@@ -69,4 +70,11 @@ it("finds ums, repeated words and false starts, but keeps real repeats", () => {
   expect(found("take take two two pills it is very very safe")).toBe("take two");
   expect(found("the pain the pain the pain stops")).toBe("the pain the pain");
   expect(found("A normal careful sentence")).toBe("");
+});
+
+it("adds fitting emojis, spaced out, and keeps chosen ones", () => {
+  const w = "Your heart pumps blood to the brain".split(" ").map((text, i) => ({ text, start: i, end: i + 0.9 }));
+  expect(addEmojis(w).map((x: Word) => x.emoji ?? "-").join(" ")).toBe("- ❤️ - - - - 🧠");
+  expect(addEmojis(w.map((x, i) => (i === 3 ? { ...x, emoji: "✅" } : x)))[3].emoji).toBe("✅");
+  for (const x of addEmojis(w)) if (x.emoji) expect(EMOJIS).toContain(x.emoji);
 });

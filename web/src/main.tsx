@@ -4,6 +4,7 @@ import "./style.css";
 import { lazy, StrictMode, Suspense, useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { api, go, useLoad, type Me } from "./api";
+import { Account } from "./Account";
 import { Brand } from "./Brand";
 import { Credits } from "./Credits";
 import { Dashboard } from "./Dashboard";
@@ -59,13 +60,14 @@ const Private = ({ page, id }: { page: string; id: string }) => {
         <a className="logo" href="/" onClick={link("/")}>Medical Reels</a>
         <a className="btn plain" href="/brand" onClick={link("/brand")}>Brand</a>
         <a className="btn" href="/credits" onClick={link("/credits")}>{me.credits} credits</a>
-        <span className="soft small email">{me.email}</span>
+        <a className="btn plain" href="/account" onClick={link("/account")}>Account</a>
         <button className="btn plain" onClick={() => api("POST", "/api/logout").then(() => { go("/"); reload(); })}>Sign out</button>
       </header>
       <Suspense fallback={<main className="page"><p className="soft">Loading the editor</p></main>}>
         {page === "video" ? <ProjectPage key={id} id={id} me={me} refreshMe={reload} />
-          : page === "edit" ? <Editor key={id} id={id} />
+          : page === "edit" ? <Editor key={id} id={id} me={me} refreshMe={reload} />
           : page === "credits" ? <Credits refreshMe={reload} />
+          : page === "account" ? <Account me={me} />
           : page === "brand" ? <Brand me={me} refreshMe={reload} />
           : <Dashboard me={me} refreshMe={reload} />}
       </Suspense>

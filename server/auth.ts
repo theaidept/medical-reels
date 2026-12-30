@@ -23,4 +23,4 @@ export const createSession = async (userId: string) => {
 };
 export const endSession = (token: string) => pool.query("delete from sessions where token_hash = $1", [hash(token)]);
 export const userFromToken = (token?: string) =>
-  token ? one<{ id: string; email: string; dictionary: string[]; brand: object }>(pool, "select u.id, u.email, u.dictionary, u.brand from sessions s join users u on u.id = s.user_id where s.token_hash = $1 and s.expires_at > now()", [hash(token)]) : undefined;
+  token ? one<{ id: string; email: string; dictionary: string[]; brand: object; presets: object[] }>(pool, "select u.id, u.email, u.dictionary, u.brand, u.presets from sessions s join users u on u.id = s.user_id where s.token_hash = $1 and s.expires_at > now()", [hash(token)]) : undefined;

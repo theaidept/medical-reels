@@ -1,5 +1,6 @@
 import "@fontsource/inter/700.css";
 import "@fontsource/inter/900.css";
+import "@fontsource/noto-color-emoji/emoji-400.css";
 import { continueRender, delayRender } from "remotion";
 
 // Bundled fonts: preview and export must never fall back to whatever the machine has.

@@ -23,10 +23,17 @@ Set `TEST_CREDITS=1` to get a button that adds free credits. It never works when
 | `DATA_DIR` | Where videos are stored. The default is `data/` |
 | `CHROME_PATH` | Headless Chrome for exports, if Remotion should not download its own |
 
+## Put it online
+
+- `Dockerfile` holds everything except the database and the speech model. Mount a disk at `/data`, and put the model in `/data/models/small.en` (`scripts/get-speech-model.sh` downloads it to `data/models/small.en`).
+- `/healthz` answers 200 when the database works and new edits are not stuck. Point an uptime monitor at it.
+- `scripts/backup.sh FOLDER` saves the database and videos. The top of the file says how to restore them.
+- There is no "forgot my password" yet, because the app cannot send email.
+
 ## Test it
 
 - `npm test`: charging, refunds, access, share links and timing. It **wipes** the database in `TEST_DATABASE_URL` (default `reels_test`)
-- `node test/browser.mjs speech` and `node test/browser.mjs other`: the whole journey in a real browser. Needs test clips in `out/e2e`
+- `node test/browser.mjs speech`, `other` or `editor`: the whole journey in a real browser. Needs test clips in `out/e2e`
 - `npm run samples`, `npm run render`, `npm run parity`: checks that the browser preview matches the exported MP4, frame by frame
 
 ## Where things are
@@ -36,6 +43,7 @@ Set `TEST_CREDITS=1` to get a button that adds free credits. It never works when
 | `src/` | The reel itself, shared by the browser preview and the export: `Reel.tsx`, `templates.ts`, and `timing.ts` for cuts and captions |
 | `server/` | API (`app.ts`), credits (`credits.ts`), background jobs (`worker.ts`), video files (`media.ts`) |
 | `web/` | The website |
+| `web/public/sounds/` | Original sound effects, and starter music made by `scripts/make-music.py` |
 
 ## Rules to keep
 

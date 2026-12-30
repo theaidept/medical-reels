@@ -1,0 +1,56 @@
+name: Checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: reels
+          POSTGRES_PASSWORD: reels
+          POSTGRES_DB: reels_test
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U reels" --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: reels
+          POSTGRES_PASSWORD: reels
+          POSTGRES_DB: reels
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U reels" --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t medical-reels .
+      - name: Start it and wait for a healthy answer
+        run: |
+          docker run -d --name app --network host -e DATABASE_URL=postgres://reels:reels@localhost:5432/reels -e PUBLIC_URL=http://localhost:3000 -e MEDIA_SECRET=only-for-this-test medical-reels
+          for i in $(seq 60); do docker logs app 2>&1 | grep -q "is running at" && break; sleep 2; done
+          docker logs app
+          curl -fsS http://localhost:3000/healthz
+          curl -fsS http://localhost:3000/ | grep -q "Medical Reels"
+          docker exec app ffmpeg -hide_banner -filters | grep -q zscale
+          docker exec app /usr/bin/chromium --version
+          docker exec app .venv/bin/python -c "import faster_whisper"

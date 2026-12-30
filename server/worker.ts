@@ -6,6 +6,7 @@ import { availableParallelism } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { EditSettings, Media, ReelProps, Word } from "../src/types";
+import { isLibrary } from "../src/library";
 import { config, root } from "./config";
 import { failEdit, UserError } from "./credits";
 import { one, pool, transaction, enqueue } from "./db";
@@ -34,7 +35,7 @@ const transcribe = async (master: string, language: string, dictionary: string[]
 const local = (url: string) => `http://127.0.0.1:${config.port}${url}`;
 /** Finds the files an edit uses. Only ever looks at the owner's own files. */
 export const mediaFor = async (userId: string, s: EditSettings): Promise<Media> => {
-  const ids = [...(s.inserts ?? []).map((x) => x.assetId), s.music?.assetId, s.logoId].filter(Boolean);
+  const ids = [...(s.inserts ?? []).map((x) => x.assetId), s.music?.assetId, s.logoId].filter((x) => x && !isLibrary(x));
   if (!ids.length) return {};
   const { rows } = await pool.query("select id, kind, master_key, duration from assets where user_id=$1 and status='ready' and id = any($2::uuid[])", [userId, ids]);
   return Object.fromEntries(rows.map((a) => [a.id, { src: local(mediaUrl(a.master_key)), kind: a.kind, duration: a.duration ?? undefined }]));

@@ -4,6 +4,7 @@ export type Word = {
   end: number;
   key?: boolean; // highlighted, and triggers a zoom
   cut?: boolean; // removed from the video
+  emoji?: string; // shown above the caption from this word on
 };
 
 export type Pace = "off" | "natural" | "fast" | "extra-fast";
@@ -47,7 +48,7 @@ export type EditSettings = {
   format?: Format;
   cuts?: Range[]; // sections removed by hand
   inserts?: Insert[];
-  music?: { assetId: string; volume: number } | null;
+  music?: { assetId: string; /* an uploaded file, or a track in library.ts */ volume: number } | null;
   clean?: boolean; // background noise removed
   sounds?: boolean; // sound effects
   joins?: "none" | "zoom" | "flash"; // how cuts are covered
