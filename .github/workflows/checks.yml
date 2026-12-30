@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
   pull_request:
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -24,7 +27,13 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install ffmpeg (package servers sometimes hang, so try again)
+        run: |
+          for i in 1 2 3; do
+            sudo timeout 60 apt-get update && sudo timeout 150 apt-get install -y ffmpeg && break
+            sudo dpkg --configure -a
+          done
+          ffmpeg -version | head -1
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build

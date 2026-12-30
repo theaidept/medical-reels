@@ -1,9 +1,10 @@
 import { useRef, useState } from "react";
-import { api, go, useLoad, type Me, type Project } from "./api";
+import { chooseTeam, chosenTeam } from "./Teams";
+import { api, go, useLoad, type Me, type Project, type Team } from "./api";
 
 export const length = (s: number) => `${Math.floor(Math.round(s) / 60)}:${String(Math.round(s) % 60).padStart(2, "0")}`;
 
-const Upload = ({ me, refreshMe }: { me: Me; refreshMe: () => void }) => {
+const Upload = ({ me, refreshMe, team }: { team?: Team; me: Me; refreshMe: () => void }) => {
   const [file, setFile] = useState<File>();
   const [over, setOver] = useState(false);
   const [ok, setOk] = useState(false);
@@ -34,6 +35,7 @@ const Upload = ({ me, refreshMe }: { me: Me; refreshMe: () => void }) => {
     catch (e: any) { setProgress(undefined); return setError(e.message); }
     const form = new FormData();
     form.set("permission", "yes"); // fields must come before the file
+    if (team) form.set("team", team.id);
     form.set("file", file!);
     const x = (xhr.current = new XMLHttpRequest());
     const fail = (m: string) => { setProgress(undefined); setError(m); };
@@ -66,7 +68,7 @@ const Upload = ({ me, refreshMe }: { me: Me; refreshMe: () => void }) => {
             <span className="hint">Optional. Separate them with commas. English speech only for now.</span></label>
           <label className="check"><input type="checkbox" checked={ok} onChange={(e) => setOk(e.target.checked)} />I have permission to use this video, including from any patient who can be recognised in it.</label>
           <button className="btn main" disabled={!ok} onClick={send}>Upload video</button>
-          <p className="soft small">Uploading is free. You pay credits when you pick a template.</p>
+          <p className="soft small">Uploading is free. You pay credits when you pick a template.{team ? ` Everyone in ${team.name} will see this video.` : ""}</p>
         </div>
       )}
       {error && <p className="note bad" role="alert">{error}</p>}
@@ -76,16 +78,21 @@ const Upload = ({ me, refreshMe }: { me: Me; refreshMe: () => void }) => {
 
 export const Dashboard = ({ me, refreshMe }: { me: Me; refreshMe: () => void }) => {
   const { data, error } = useLoad<(Project & { edits: number })[]>("/api/projects", (d) => d.some((p) => p.status === "preparing"));
+  const { data: teams } = useLoad<Team[]>("/api/teams");
+  const [place, setPlace] = useState(chosenTeam);
+  const team = teams?.find((t) => t.id === place);
+  const shown = teams && data?.filter((p) => (p.team?.id ?? "") === (team?.id ?? ""));
   return (
     <main className="page">
-      <h1>Make a new reel</h1>
-      <Upload me={me} refreshMe={refreshMe} />
+      <div className="row spread"><h1>Make a new reel</h1>
+        {!!teams?.length && <label className="field">Workspace<select value={team?.id ?? ""} onChange={(e) => { setPlace(e.target.value); chooseTeam(e.target.value); }}><option value="">Personal</option>{teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>}</div>
+      {teams && <Upload me={me} refreshMe={refreshMe} team={team} />}
       <section className="stack">
-        <h2>Your videos</h2>
+        <h2 style={{ overflowWrap: "anywhere" }}>{team ? `Videos in ${team.name}` : "Your videos"}</h2>
         {error && !data && <p className="note bad">{error.message}</p>}
-        {data?.length === 0 && <p className="soft">Videos you upload will appear here.</p>}
+        {shown?.length === 0 && <p className="soft">{team ? "Videos anyone in the team uploads will appear here." : "Videos you upload will appear here."}</p>}
         <div className="grid">
-          {data?.map((p) => (
+          {shown?.map((p) => (
             <a key={p.id} className="tile" href={`/video/${p.id}`} onClick={(e) => { e.preventDefault(); go(`/video/${p.id}`); }}>
               {p.thumb ? <img className="frame thumb" src={p.thumb} alt="" /> : <div className="frame thumb small">{p.status === "failed" ? "Could not prepare" : "Preparing"}</div>}
               <div><strong style={{ overflowWrap: "anywhere" }}>{p.title}</strong><div className="soft small">{p.status === "ready" ? `${length(p.duration)}, ${p.edits} ${p.edits === 1 ? "reel" : "reels"}` : p.status === "failed" ? "Failed" : "Preparing"}</div></div>

@@ -1,8 +1,8 @@
 import { useRef, useState } from "react";
 import { api, useLoad } from "./api";
 
-export type Asset = { id: string; name: string; status: "preparing" | "ready" | "failed"; failure?: string; kind: "image" | "video" | "audio"; duration?: number; src?: string; thumb?: string };
-export const useAssets = () => useLoad<Asset[]>("/api/assets", (d) => d.some((a) => a.status === "preparing"));
+export type Asset = { mine: boolean; id: string; name: string; status: "preparing" | "ready" | "failed"; failure?: string; kind: "image" | "video" | "audio"; duration?: number; src?: string; thumb?: string };
+export const useAssets = (team?: string) => useLoad<Asset[]>(team ? `/api/assets?team=${team}` : "/api/assets", (d) => d.some((a) => a.status === "preparing"));
 
 const ACCEPT = { visual: "image/*,video/*", audio: "audio/*", image: "image/*" };
 /** Uploads one of the customer's own files, after they confirm they may use it. */
@@ -42,9 +42,9 @@ export const FileRow = ({ a, children, reload }: { a: Asset; children?: React.Re
   return (
     <div className="file">
       {a.thumb ? <img src={a.thumb} alt="" /> : <span className="blank" />}
-      <div style={{ minWidth: 0, flex: 1 }}><div className="cutoff">{a.name}</div>{a.status !== "ready" && <div className={`small ${a.status === "failed" ? "bad-text" : "soft"}`}>{a.status === "failed" ? a.failure : "Preparing"}</div>}</div>
+      <div style={{ minWidth: 0, flex: 1 }}><div className="cutoff">{a.name}</div>{a.status !== "ready" && <div className={`small ${a.status === "failed" ? "bad-text" : "soft"}`}>{a.status === "failed" ? a.failure : "Preparing"}</div>}{!a.mine && <div className="small soft">Shared by your team</div>}</div>
       {a.status === "ready" && children}
-      <button className="btn plain danger" onClick={remove} aria-label={`Delete ${a.name}`}>Delete</button>
+      {a.mine && <button className="btn plain danger" onClick={remove} aria-label={`Delete ${a.name}`}>Delete</button>}
     </div>
   );
 };

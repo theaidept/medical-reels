@@ -94,3 +94,36 @@ insert into edit_versions (edit_id, version, settings) select id, version, setti
 alter table users add column if not exists presets jsonb not null default '[]'; -- saved caption styles
 alter table jobs drop constraint if exists jobs_kind_check;
 alter table jobs add constraint jobs_kind_check check (kind in ('prepare','edit','export','asset'));
+
+-- Phase 3: teams. A team shares videos, files and styles. Credits are never shared.
+create table if not exists teams (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  presets jsonb not null default '[]',
+  invite_hash text unique,
+  invite_until timestamptz,
+  created_at timestamptz not null default now()
+);
+create table if not exists team_members (
+  team_id uuid not null references teams on delete cascade,
+  user_id uuid not null references users on delete cascade,
+  role text not null check (role in ('owner','member')),
+  joined_at timestamptz not null default now(),
+  primary key (team_id, user_id)
+);
+create index if not exists team_members_user on team_members (user_id);
+create unique index if not exists team_one_owner on team_members (team_id) where role = 'owner';
+create table if not exists asset_teams (
+  asset_id uuid not null references assets on delete cascade,
+  team_id uuid not null references teams on delete cascade,
+  primary key (asset_id, team_id)
+);
+alter table projects add column if not exists team_id uuid references teams;
+create index if not exists projects_team on projects (team_id) where team_id is not null;
+-- Who started the edit: they pay for it, and they get any refund.
+do $$ begin
+  if not exists (select 1 from information_schema.columns where table_schema = current_schema() and table_name = 'edits' and column_name = 'user_id') then
+    alter table edits add column user_id uuid references users on delete set null;
+    update edits e set user_id = p.user_id from projects p where p.id = e.project_id;
+  end if;
+end $$;

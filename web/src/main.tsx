@@ -9,6 +9,7 @@ import { Brand } from "./Brand";
 import { Credits } from "./Credits";
 import { Dashboard } from "./Dashboard";
 import { Preview } from "./Preview";
+import { Join, Teams } from "./Teams";
 import { ProjectPage } from "./ProjectPage";
 const Editor = lazy(() => import("./Editor").then((m) => ({ default: m.Editor })));
 
@@ -36,12 +37,13 @@ const SignIn = ({ done }: { done: () => void }) => {
   );
 };
 
-const Landing = ({ done }: { done: () => void }) => {
+const Landing = ({ done, invited }: { done: () => void; invited: boolean }) => {
   const { data: templates } = useLoad<TemplateCard[]>("/api/templates");
   const trial = templates && Math.min(...templates.map((t) => t.credits));
   return (
     <main className="page landing">
       <strong className="logo">Medical Reels</strong>
+      {invited && <p className="note">You have been invited to a team. Create an account or sign in to join it.</p>}
       <section className="hero">
         <div className="stack" style={{ gap: 18 }}>
           <h1>Turn medical footage into finished reels</h1>
@@ -76,7 +78,7 @@ const App = () => {
 };
 const Private = ({ page, id }: { page: string; id: string }) => {
   const { data: me, error, reload } = useLoad<Me>("/api/me");
-  if (error?.code === "signed_out") return <Landing done={reload} />;
+  if (error?.code === "signed_out") return <Landing done={reload} invited={page === "join"} />;
   if (!me) return <main className="page"><p className="soft" role="status">{error?.message ?? "Loading"}</p></main>;
   const link = (to: string) => (e: React.MouseEvent) => { if (!e.metaKey && !e.ctrlKey) { e.preventDefault(); go(to); } };
   return (
@@ -84,6 +86,7 @@ const Private = ({ page, id }: { page: string; id: string }) => {
       <header className="top">
         <a className="logo" href="/" onClick={link("/")}>Medical Reels</a>
         <a className="btn plain" href="/brand" onClick={link("/brand")}>Brand</a>
+        <a className="btn plain" href="/teams" onClick={link("/teams")}>Teams</a>
         <a className="btn" href="/credits" onClick={link("/credits")}>{me.credits} credits</a>
         <a className="btn plain" href="/account" onClick={link("/account")}>Account</a>
         <button className="btn plain" onClick={() => api("POST", "/api/logout").then(() => { go("/"); reload(); })}>Sign out</button>
@@ -93,6 +96,8 @@ const Private = ({ page, id }: { page: string; id: string }) => {
           : page === "edit" ? <Editor key={id} id={id} me={me} refreshMe={reload} />
           : page === "credits" ? <Credits refreshMe={reload} />
           : page === "account" ? <Account me={me} />
+          : page === "teams" ? <Teams me={me} />
+          : page === "join" ? <Join token={id} />
           : page === "brand" ? <Brand me={me} refreshMe={reload} />
           : <Dashboard me={me} refreshMe={reload} />}
       </Suspense>

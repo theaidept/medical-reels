@@ -23,6 +23,13 @@ Set `TEST_CREDITS=1` to get a button that adds free credits. It never works when
 | `DATA_DIR` | Where videos are stored. The default is `data/` |
 | `CHROME_PATH` | Headless Chrome for exports, if Remotion should not download its own |
 
+## Teams
+
+- A team shares its videos, reels, styles, and any file used in a team video. Personal videos stay private.
+- Credits are never shared. Whoever starts a reel pays for it, and gets the refund if it fails (`edits.user_id`).
+- People join with a link that lasts 7 days. Removing someone switches the link off.
+- `server/access.ts` holds the one rule for who can open a video. Use it for any new route.
+
 ## Put it online
 
 - `Dockerfile` holds everything except the database and the speech model. Mount a disk at `/data`, and put the model in `/data/models/small.en` (`scripts/get-speech-model.sh` downloads it to `data/models/small.en`).
@@ -33,7 +40,7 @@ Set `TEST_CREDITS=1` to get a button that adds free credits. It never works when
 ## Test it
 
 - `npm test`: charging, refunds, access, share links and timing. It **wipes** the database in `TEST_DATABASE_URL` (default `reels_test`)
-- `node test/browser.mjs speech`, `other` or `editor`: the whole journey in a real browser. Needs test clips in `out/e2e`
+- `node test/browser.mjs speech`, `other`, `editor` or `team`: the whole journey in a real browser. Needs test clips in `out/e2e`
 - `npm run samples`, `npm run render`, `npm run parity`: checks that the browser preview matches the exported MP4, frame by frame
 
 ## Where things are

@@ -6,7 +6,7 @@ import { addEmojis, EMOJIS } from "../../src/emoji";
 import { LIBRARY } from "../../src/library";
 import { buildTimeline, findSlips, FPS, SIZES, wordsFromText } from "../../src/timing";
 import type { CaptionStyle, EditSettings, Format, Media, Pace, Range, Word } from "../../src/types";
-import { api, go, useLoad, type Edit, type Me, type Preset, type Project, type Share } from "./api";
+import { api, go, useLoad, type Edit, type Me, type Preset, type Project, type Share, type Team } from "./api";
 import { AddFile, FileRow, useAssets, type Asset } from "./Assets";
 import { Strip } from "./Strip";
 
@@ -49,7 +49,7 @@ const Ready = ({ edit, reload, back, me, refreshMe }: { me: Me; refreshMe: () =>
   const [version, setVersion] = useState(edit.version);
   const dirty = settings !== saved;
   const [tab, setTab] = useState<keyof typeof TABS>("captions");
-  const assets = useAssets();
+  const assets = useAssets(project.team?.id);
   const [note, setNote] = useState<{ bad?: boolean; text: string }>();
   const [wantFile, setWantFile] = useState(false);
   const [sharing, setSharing] = useState(false);
@@ -153,6 +153,7 @@ const Ready = ({ edit, reload, back, me, refreshMe }: { me: Me; refreshMe: () =>
             <label className="check"><input type="checkbox" checked={settings.style.uppercase ?? template.font.uppercase} onChange={(e) => style({ uppercase: e.target.checked })} />Capital letters</label>
             {settings.logoId && <label className="check"><input type="checkbox" checked onChange={() => change({ logoId: null })} />Show my logo</label>}
             <Presets me={me} refreshMe={refreshMe} style={settings.style} use={(s) => change({ style: s })} />
+            {project.team && <TeamStyles id={project.team.id} style={settings.style} use={(s) => change({ style: s })} />}
             <div><button className="btn" onClick={() => change({ style: {} })}>Reset to template style</button></div>
           </>)}
         </div>
@@ -196,6 +197,23 @@ const Captions = ({ settings, change, duration, hasAudio, seek }: { settings: Ed
       <label className="field">Remove silences<select value={settings.pace} onChange={(e) => change({ pace: e.target.value as Pace })}><option value="off">Keep all silences</option><option value="natural">Natural: only long pauses</option><option value="fast">Fast: shorter pauses too</option><option value="extra-fast">Extra fast: almost every pause</option></select></label>
     )}
   </>);
+};
+
+const TeamStyles = ({ id, style, use }: { id: string; style: CaptionStyle; use: (s: CaptionStyle) => void }) => {
+  const { data, reload } = useLoad<Team[]>("/api/teams");
+  const [name, setName] = useState("");
+  const [error, setError] = useState("");
+  const team = data?.find((t) => t.id === id);
+  const act = async (f: () => Promise<unknown>) => { setError(""); try { await f(); await reload(); setName(""); } catch (e: any) { setError(e.message); } };
+  if (!team) return null;
+  return (
+    <div className="stack" style={{ gap: 8 }}>
+      <strong className="small">Styles shared in {team.name}</strong>
+      {team.presets.map((p) => <div key={p.id} className="row spread"><span className="cutoff">{p.name}</span><span><button className="btn" aria-label={`Use team style ${p.name}`} onClick={() => use(p.style)}>Use</button><button className="btn plain danger" aria-label={`Delete team style ${p.name}`} onClick={() => confirm(`Delete ${p.name} for the whole team?`) && act(() => api("DELETE", `/api/teams/${id}/presets/${p.id}`))}>Delete</button></span></div>)}
+      <div className="row" style={{ alignItems: "end" }}><label className="field" style={{ flex: 1 }}>Name this team style<input value={name} maxLength={40} onChange={(e) => setName(e.target.value)} /></label><button className="btn" disabled={!name.trim()} onClick={() => act(() => api("POST", `/api/teams/${id}/presets`, { name: name.trim(), style }))}>Share style</button></div>
+      {error && <p className="note bad small" role="alert">{error}</p>}
+    </div>
+  );
 };
 
 const Presets = ({ me, refreshMe, style, use }: { me: Me; refreshMe: () => Promise<unknown>; style: CaptionStyle; use: (s: CaptionStyle) => void }) => {

@@ -6,11 +6,11 @@ import { availableParallelism } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { EditSettings, Media, ReelProps, Word } from "../src/types";
-import { isLibrary } from "../src/library";
 import { config, root } from "./config";
 import { failEdit, UserError } from "./credits";
 import { one, pool, transaction, enqueue } from "./db";
 import { file, mediaUrl, prepareAsset, probe, transcode } from "./media";
+import { assetIds, shareAssets } from "./teams";
 import { applyDictionary, firstSettings, medicalTerms } from "./plan";
 
 const run = promisify(execFile);
@@ -33,11 +33,11 @@ const transcribe = async (master: string, language: string, dictionary: string[]
 };
 
 const local = (url: string) => `http://127.0.0.1:${config.port}${url}`;
-/** Finds the files an edit uses. Only ever looks at the owner's own files. */
-export const mediaFor = async (userId: string, s: EditSettings): Promise<Media> => {
-  const ids = [...(s.inserts ?? []).map((x) => x.assetId), s.music?.assetId, s.logoId].filter((x) => x && !isLibrary(x));
+/** Finds the files an edit uses: the owner's own, or in a team video, only files shared with that team. */
+export const mediaFor = async (userId: string, s: EditSettings, teamId: string | null = null): Promise<Media> => {
+  const ids = assetIds(s);
   if (!ids.length) return {};
-  const { rows } = await pool.query("select id, kind, master_key, duration from assets where user_id=$1 and status='ready' and id = any($2::uuid[])", [userId, ids]);
+  const { rows } = await pool.query("select id, kind, master_key, duration from assets a where status='ready' and id = any($1::uuid[]) and case when $3::uuid is null then user_id=$2 else exists (select 1 from asset_teams s where s.asset_id=a.id and s.team_id=$3) end", [ids, userId, teamId]);
   return Object.fromEntries(rows.map((a) => [a.id, { src: local(mediaUrl(a.master_key)), kind: a.kind, duration: a.duration ?? undefined }]));
 };
 
@@ -60,15 +60,16 @@ const handlers = {
     await fs.rm(file(`a/${id}/upload`), { force: true });
   },
   async edit(id: string) {
-    const e = await one(pool, "select e.status, e.template_id, p.id as project_id, p.title, p.words, p.has_audio, p.master_key, p.language, u.dictionary, u.brand from edits e join projects p on p.id = e.project_id join users u on u.id = p.user_id where e.id = $1", [id]);
+    const e = await one(pool, "select e.status, e.template_id, p.id as project_id, p.title, p.words, p.has_audio, p.master_key, p.language, u.dictionary, u.brand, e.user_id, p.team_id from edits e join projects p on p.id = e.project_id left join users u on u.id = e.user_id where e.id = $1", [id]);
     if (!e || e.status !== "processing") return;
     let words: Word[] | null = e.words;
     if (!words) {
-      words = e.has_audio ? await transcribe(file(e.master_key), e.language, e.dictionary) : [];
+      words = e.has_audio ? await transcribe(file(e.master_key), e.language, e.dictionary ?? []) : [];
       await pool.query("update projects set words = $2 where id = $1", [e.project_id, JSON.stringify(words)]);
     }
-    const settings = firstSettings(e.template_id, e.title, words, [...e.dictionary, ...medicalTerms], e.brand);
+    const settings = firstSettings(e.template_id, e.title, words, [...(e.dictionary ?? []), ...medicalTerms], e.brand ?? {});
     await transaction(async (db) => {
+      if (e.team_id && e.user_id) await shareAssets(db, e.team_id, e.user_id, assetIds(settings));
       const done = await db.query("update edits set status='ready', settings=$2, export_status='queued', export_version=version where id=$1 and status='processing'", [id, JSON.stringify(settings)]);
       if (!done.rowCount) return;
       await db.query("insert into edit_versions (edit_id, version, settings) values ($1, 1, $2) on conflict do nothing", [id, JSON.stringify(settings)]);
@@ -76,11 +77,11 @@ const handlers = {
     });
   },
   async export(id: string) {
-    const e = await one(pool, "select e.*, p.user_id, p.master_key, p.clean_key, p.width, p.height, p.duration from edits e join projects p on p.id = e.project_id where e.id = $1", [id]);
+    const e = await one(pool, "select e.*, p.user_id as owner_id, p.team_id, p.master_key, p.clean_key, p.width, p.height, p.duration from edits e join projects p on p.id = e.project_id where e.id = $1", [id]);
     if (!e || e.status !== "ready" || (e.export_status === "ready" && e.export_version === e.version)) return;
     const version = e.version as number;
     await pool.query("update edits set export_status='rendering', export_version=$2, export_progress=0 where id=$1", [id, version]);
-    const inputProps: ReelProps = { ...e.settings, templateId: e.template_id, src: local(mediaUrl(e.master_key)), cleanSrc: e.clean_key ? local(mediaUrl(e.clean_key)) : undefined, soundBase: local("/sounds/"), media: await mediaFor(e.user_id, e.settings), sourceWidth: e.width, sourceHeight: e.height, durationInSeconds: e.duration };
+    const inputProps: ReelProps = { ...e.settings, templateId: e.template_id, src: local(mediaUrl(e.master_key)), cleanSrc: e.clean_key ? local(mediaUrl(e.clean_key)) : undefined, soundBase: local("/sounds/"), media: await mediaFor(e.owner_id, e.settings, e.team_id), sourceWidth: e.width, sourceHeight: e.height, durationInSeconds: e.duration };
     const url = await getBundle();
     const composition = await selectComposition({ serveUrl: url, id: "Reel", inputProps, browserExecutable: config.chrome, logLevel: "error" });
     const key = `${e.project_id}/${id}-v${version}.mp4`;

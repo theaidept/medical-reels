@@ -20,15 +20,15 @@ const { default: Stripe } = await import("stripe");
 
 let app: Awaited<ReturnType<typeof buildApp>>;
 beforeAll(async () => { await pool.query("drop schema public cascade; create schema public"); await migrate(); app = await buildApp(); });
-beforeEach(async () => { await pool.query("truncate users, jobs cascade"); });
+beforeEach(async () => { await pool.query("truncate users, teams, jobs cascade"); });
 afterAll(async () => { await app.close(); await pool.end(); await fs.rm(dir, { recursive: true }); });
 
 let n = 0;
 const person = async () => {
   const r = await app.inject({ method: "POST", url: "/api/signup", remoteAddress: `10.0.0.${++n}`, payload: { email: `p${n}@example.com`, password: "long enough password" } });
   expect(r.statusCode).toBe(200);
-  const cookies = { session: r.cookies[0].value };
-  const call = (method: "GET" | "POST" | "PUT" | "DELETE", url: string, payload?: object) => app.inject({ method, url, payload, cookies });
+  const cookies = { session: r.cookies[0].value }, remoteAddress = `10.0.0.${n}`;
+  const call = (method: "GET" | "POST" | "PUT" | "DELETE", url: string, payload?: object) => app.inject({ method, url, payload, cookies, remoteAddress });
   const uid = (await one(pool, "select id from users order by created_at desc limit 1")).id as string;
   const credits = async () => (await call("GET", "/api/me")).json().credits as number;
   const video = async () => (await one(pool, "insert into projects (user_id,title,upload_key,status,duration) values ($1,'Clip','x/upload','ready',8) returning id", [uid])).id as string;
@@ -195,4 +195,118 @@ it("saves styles, starter music and emojis, and refuses anything else", async ()
   expect(await mediaFor(p.uid, { ...settings, pace: "off", music: { assetId: "track-calm", volume: 1 } })).toEqual({});
   expect((await save(2, { music: { assetId: "../../etc/passwd", volume: 0.5 } })).statusCode).toBe(400);
   expect((await app.inject("/healthz")).json().ok).toBe(true);
+});
+
+type P = Awaited<ReturnType<typeof person>>;
+const team = async (owner: P, ...members: P[]) => {
+  const tid = (await owner.call("POST", "/api/teams", { name: "Heart channel" })).json().id as string;
+  const token = (await owner.call("POST", `/api/teams/${tid}/invite`)).json().url.split("/join/")[1] as string;
+  for (const m of members) expect((await m.call("POST", `/api/invites/${token}/accept`)).statusCode).toBe(200);
+  return { tid, token };
+};
+const start = (p: P, v: string, requestId = randomUUID()) => p.call("POST", `/api/projects/${v}/edits`, { templateId: "explainer", credits: 10, requestId });
+const file1 = async (p: P) => (await one(pool, "insert into assets (user_id,name,status,kind,master_key,preview_key) values ($1,'x','ready','image','a/x','a/x') returning id", [p.uid])).id as string;
+
+it("charges the member who starts a team reel, and refunds that same person", async () => {
+  const a = await person(), b = await person(), { tid } = await team(a, b), v = await a.video();
+  expect((await start(b, v)).statusCode).toBe(404); // still personal
+  expect((await a.call("POST", `/api/projects/${v}/team`, { teamId: tid })).statusCode).toBe(200);
+  const r = await start(b, v);
+  expect(r.statusCode).toBe(200);
+  expect([await a.credits(), await b.credits()]).toEqual([10, 0]);
+  expect((await start(b, v)).statusCode).toBe(402); // a teammate's balance is never used
+  await failEdit(r.json().id, "x");
+  expect([await a.credits(), await b.credits()]).toEqual([10, 10]);
+});
+it("refunds a member who has already left the team", async () => {
+  const a = await person(), b = await person(), { tid } = await team(a, b), v = await b.video();
+  await b.call("POST", `/api/projects/${v}/team`, { teamId: tid });
+  const eid = (await start(b, v)).json().id;
+  expect((await b.call("DELETE", `/api/teams/${tid}/members/${b.uid}`)).statusCode).toBe(200);
+  await failEdit(eid, "x");
+  expect([await a.credits(), await b.credits()]).toEqual([10, 10]);
+});
+it("never reuses another member's request as your own", async () => {
+  const a = await person(), b = await person(), { tid } = await team(a, b), v = await a.video(), same = randomUUID();
+  await a.call("POST", `/api/projects/${v}/team`, { teamId: tid });
+  expect((await start(a, v, same)).statusCode).toBe(200);
+  expect((await start(b, v, same)).statusCode).toBeGreaterThanOrEqual(400);
+  expect(await b.credits()).toBe(10);
+});
+it("opens team videos to members only, and keeps them when someone leaves", async () => {
+  const a = await person(), b = await person(), c = await person(), { tid } = await team(a, b), e = await readyEdit(b);
+  const v = (await b.call("GET", `/api/edits/${e}`)).json().project.id, mine = await b.video();
+  await b.call("POST", `/api/projects/${v}/team`, { teamId: tid });
+  expect((await a.call("PUT", `/api/edits/${e}`, { version: 1, settings })).statusCode).toBe(200);
+  for (const url of [`/api/projects/${v}`, `/api/edits/${e}`, `/api/edits/${e}/versions`, `/api/assets?team=${tid}`]) expect((await c.call("GET", url)).statusCode).toBe(404);
+  expect((await c.call("POST", `/api/teams/${tid}/invite`)).statusCode).toBe(404);
+  expect((await a.call("GET", `/api/projects/${mine}`)).statusCode).toBe(404); // personal videos stay private
+  expect((await a.call("DELETE", `/api/teams/${tid}/members/${b.uid}`)).statusCode).toBe(200);
+  expect((await b.call("GET", `/api/edits/${e}`)).statusCode).toBe(404);
+  expect((await b.call("PUT", `/api/edits/${e}`, { version: 2, settings })).statusCode).toBe(404);
+  expect((await a.call("GET", `/api/edits/${e}`)).statusCode).toBe(200);
+  expect((await b.call("GET", `/api/projects/${mine}`)).statusCode).toBe(200);
+});
+it("limits what members can do, and only the owner can hand over", async () => {
+  const a = await person(), b = await person(), c = await person(), { tid } = await team(a, b, c), v = await a.video();
+  await a.call("POST", `/api/projects/${v}/team`, { teamId: tid });
+  const refused = [["DELETE", `/api/projects/${v}`], ["DELETE", `/api/teams/${tid}`], ["POST", `/api/teams/${tid}/invite`], ["DELETE", `/api/teams/${tid}/members/${c.uid}`]] as const;
+  for (const [m, url] of refused) expect((await b.call(m, url)).statusCode).toBe(403);
+  expect((await b.call("POST", `/api/teams/${tid}/owner`, { userId: b.uid })).statusCode).toBe(403);
+  expect((await a.call("DELETE", `/api/teams/${tid}/members/${a.uid}`)).statusCode).toBe(409);
+  expect((await a.call("POST", `/api/teams/${tid}/owner`, { userId: randomUUID() })).statusCode).toBe(404);
+  expect((await a.call("POST", `/api/teams/${tid}/invite`)).statusCode).toBe(200); // the failed handover changed nothing
+  expect((await a.call("POST", `/api/teams/${tid}/owner`, { userId: b.uid })).statusCode).toBe(200);
+  expect((await a.call("POST", `/api/teams/${tid}/invite`)).statusCode).toBe(403);
+  expect((await b.call("DELETE", `/api/teams/${tid}/members/${a.uid}`)).statusCode).toBe(200);
+});
+it("switches invitations off when replaced, expired, or someone is removed", async () => {
+  const a = await person(), b = await person(), c = await person(), { tid, token } = await team(a, b);
+  const join = async (t: string) => (await c.call("POST", `/api/invites/${t}/accept`)).statusCode;
+  const fresh = async () => (await a.call("POST", `/api/teams/${tid}/invite`)).json().url.split("/join/")[1] as string;
+  const second = await fresh();
+  expect(await join(token)).toBe(404);
+  await pool.query("update teams set invite_until=now() - interval '1 minute'");
+  expect(await join(second)).toBe(404);
+  const third = await fresh();
+  await a.call("DELETE", `/api/teams/${tid}/members/${b.uid}`);
+  expect((await b.call("POST", `/api/invites/${third}/accept`)).statusCode).toBe(404);
+  expect(await join(await fresh())).toBe(200);
+});
+it("shares a file with the team only when it is used there", async () => {
+  const a = await person(), b = await person(), { tid } = await team(a, b), used = await file1(b), unused = await file1(b);
+  const e = await readyEdit(a), v = (await a.call("GET", `/api/edits/${e}`)).json().project.id;
+  await a.call("POST", `/api/projects/${v}/team`, { teamId: tid });
+  const s = { ...settings, logoId: used };
+  expect((await b.call("PUT", `/api/edits/${e}`, { version: 1, settings: s })).statusCode).toBe(200);
+  const seen = (await a.call("GET", `/api/assets?team=${tid}`)).json().map((x: any) => x.id);
+  expect(seen).toContain(used);
+  expect(seen).not.toContain(unused);
+  expect((await a.call("GET", "/api/assets")).json()).toHaveLength(0);
+  expect(Object.keys(await mediaFor(a.uid, s as any, tid))).toEqual([used]);
+  expect(await mediaFor(a.uid, s as any)).toEqual({});
+  expect(await mediaFor(a.uid, { ...s, logoId: unused } as any, tid)).toEqual({});
+  expect((await a.call("DELETE", `/api/assets/${used}`)).statusCode).toBe(404);
+});
+it("keeps a team's work when a member deletes their account, and stops an owner from stranding a team", async () => {
+  const a = await person(), b = await person(), { tid } = await team(a, b), e = await readyEdit(b), f = await file1(b);
+  const v = (await b.call("GET", `/api/edits/${e}`)).json().project.id;
+  await b.call("POST", `/api/projects/${v}/team`, { teamId: tid });
+  await b.call("PUT", `/api/edits/${e}`, { version: 1, settings: { ...settings, logoId: f } });
+  const bye = (p: P) => p.call("POST", "/api/account/delete", { password: "long enough password" });
+  expect((await bye(a)).json().code).toBe("owns_team");
+  expect((await a.call("GET", "/api/me")).statusCode).toBe(200);
+  expect((await bye(b)).statusCode).toBe(200);
+  expect((await a.call("GET", `/api/edits/${e}`)).statusCode).toBe(200);
+  expect((await a.call("GET", `/api/assets?team=${tid}`)).json().map((x: any) => x.id)).toEqual([f]);
+  expect((await bye(a)).statusCode).toBe(200);
+  expect((await one(pool, "select (select count(*) from teams) + (select count(*) from projects) + (select count(*) from assets) as n")).n).toBe(0);
+});
+it("keeps both styles when two members save at once", async () => {
+  const a = await person(), b = await person(), { tid } = await team(a, b);
+  await Promise.all([a, b].map((p, i) => p.call("POST", `/api/teams/${tid}/presets`, { name: `S${i}`, style: {} })));
+  const saved = (await a.call("GET", "/api/teams")).json()[0].presets;
+  expect(saved).toHaveLength(2);
+  await b.call("DELETE", `/api/teams/${tid}/presets/${saved[0].id}`);
+  expect((await a.call("GET", "/api/teams")).json()[0].presets).toEqual([saved[1]]);
 });

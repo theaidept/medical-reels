@@ -1,5 +1,5 @@
 // Walks through the real app in a browser. Needs a running server with TEST_CREDITS=1 and the clips in out/e2e.
-// Usage: node test/browser.mjs speech|other|editor
+// Usage: node test/browser.mjs speech|other|editor|team
 import { createRequire } from "node:module";
 const { chromium, devices } = createRequire(import.meta.url)("playwright");
 import { execFileSync } from "node:child_process";
@@ -32,7 +32,66 @@ try {
   ok((await credits()) === 10, "new account has 10 trial credits");
   await shot("1-dashboard");
 
-  if (which === "speech") {
+  if (which === "team") {
+    page.on("dialog", (d) => void d.accept());
+    await page.getByRole("link", { name: "Teams" }).click();
+    await page.getByLabel("Team name").fill("Heart channel");
+    await page.getByRole("button", { name: "Create team" }).click();
+    await page.getByRole("button", { name: "Create invitation link" }).click();
+    const url = await page.getByLabel("Invitation link").inputValue();
+    ok(/\/join\/.{20,}/.test(url), "invitation link made");
+    await shot("2-teams");
+    await page.getByRole("link", { name: "Medical Reels" }).click();
+    await page.getByLabel("Workspace").selectOption({ label: "Heart channel" });
+    await upload("noisy.mp4");
+    await page.getByRole("heading", { name: "Pick a template" }).waitFor();
+    const video = page.url();
+
+    const ctx2 = await browser.newContext({ viewport: { width: 1280, height: 900 } }), mate = await ctx2.newPage();
+    mate.setDefaultTimeout(30_000);
+    mate.on("pageerror", (e) => errors.push(String(e)));
+    await mate.goto(url);
+    await mate.getByText("You have been invited to a team").waitFor();
+    await mate.getByLabel("Email").fill(`e2e-mate-${Date.now()}@example.com`);
+    await mate.getByLabel("Password").fill("a long test password");
+    await mate.getByRole("button", { name: "Create account" }).click();
+    await mate.getByRole("button", { name: "Join team" }).waitFor();
+    await shot("3-join", mate);
+    await mate.getByRole("button", { name: "Join team" }).click();
+    await mate.locator("a.tile", { hasText: "noisy" }).click();
+    ok(await mate.getByRole("button", { name: "Delete video" }).count() === 0, "a member cannot delete someone else's video");
+    await mate.getByRole("radio", { name: /Explainer/ }).click();
+    await mate.getByText("This comes from your own credits.").waitFor();
+    await shot("4-member-pays", mate);
+    await mate.getByRole("button", { name: "Use 10 credits" }).click();
+    await mate.waitForURL(/\/edit\//);
+    ok((await mate.locator("header a[href='/credits']").innerText()).startsWith("0 "), "the member who started the reel paid");
+    await mate.getByRole("tab", { name: "Style" }).click();
+    await mate.getByLabel("Capital letters").check();
+    await mate.getByLabel("Name this team style").fill("House style");
+    await mate.getByRole("button", { name: "Share style" }).click();
+    await mate.getByRole("button", { name: "Use team style House style" }).waitFor();
+    await mate.getByRole("button", { name: "Save", exact: true }).click();
+    await mate.getByText("Saved", { exact: true }).waitFor();
+
+    await page.goto(video);
+    ok((await credits()) === 10, "the team owner paid nothing");
+    await shot("5-owner-video");
+    await page.getByRole("button", { name: "Open" }).click();
+    await page.getByRole("tab", { name: "Style" }).click();
+    ok(await page.getByLabel("Capital letters").isChecked(), "the owner sees the member's edit");
+    await page.getByRole("button", { name: "Use team style House style" }).waitFor();
+    await shot("6-team-style");
+    await page.getByRole("link", { name: "Teams" }).click();
+    await page.getByRole("button", { name: /^Remove e2e-mate/ }).click();
+    await page.getByRole("button", { name: /^Remove e2e-mate/ }).waitFor({ state: "detached" });
+    await mate.reload();
+    await mate.getByText(/not found/i).first().waitFor();
+    ok(true, "a removed member can no longer open the reel");
+    await mate.goto(url);
+    await mate.getByText("expired or was switched off").waitFor();
+    ok(true, "the old invitation no longer works");
+  } else if (which === "speech") {
     await upload("statins_explained.mov");
     await page.getByRole("heading", { name: "Pick a template" }).waitFor();
     ok(true, "MOV prepared");
