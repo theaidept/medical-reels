@@ -3,7 +3,7 @@ import "../../src/fonts";
 import "./style.css";
 import { lazy, StrictMode, Suspense, useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
-import { api, go, useLoad, type Me } from "./api";
+import { api, go, useLoad, type Me, type TemplateCard } from "./api";
 import { Account } from "./Account";
 import { Brand } from "./Brand";
 import { Credits } from "./Credits";
@@ -25,19 +25,44 @@ const SignIn = ({ done }: { done: () => void }) => {
     catch (x: any) { setError(x.message); setBusy(false); }
   };
   return (
-    <main className="page narrow">
-      <div className="stack">
-        <h1>Medical Reels</h1>
-        <p className="soft">Upload a video, pick a template, and get a finished reel to share or download.</p>
-      </div>
-      <form className="card stack" onSubmit={submit}>
-        <h2>{isNew ? "Create your account" : "Sign in"}</h2>
-        <label className="field">Email<input name="email" type="email" autoComplete="email" required /></label>
-        <label className="field">Password<input name="password" type="password" autoComplete={isNew ? "new-password" : "current-password"} minLength={isNew ? 10 : undefined} required />{isNew && <span className="hint">At least 10 characters</span>}</label>
-        {error && <p className="note bad" role="alert">{error}</p>}
-        <button className="btn main" disabled={busy}>{isNew ? "Create account" : "Sign in"}</button>
-        <button type="button" className="btn plain" onClick={() => { setNew(!isNew); setError(""); }}>{isNew ? "I already have an account" : "Create a new account"}</button>
-      </form>
+    <form className="card stack" onSubmit={submit}>
+      <h2>{isNew ? "Create your account" : "Sign in"}</h2>
+      <label className="field">Email<input name="email" type="email" autoComplete="email" required /></label>
+      <label className="field">Password<input name="password" type="password" autoComplete={isNew ? "new-password" : "current-password"} minLength={isNew ? 10 : undefined} required />{isNew && <span className="hint">At least 10 characters</span>}</label>
+      {error && <p className="note bad" role="alert">{error}</p>}
+      <button className="btn main" disabled={busy}>{isNew ? "Create account" : "Sign in"}</button>
+      <button type="button" className="btn plain" onClick={() => { setNew(!isNew); setError(""); }}>{isNew ? "I already have an account" : "Create a new account"}</button>
+    </form>
+  );
+};
+
+const Landing = ({ done }: { done: () => void }) => {
+  const { data: templates } = useLoad<TemplateCard[]>("/api/templates");
+  const trial = templates && Math.min(...templates.map((t) => t.credits));
+  return (
+    <main className="page landing">
+      <strong className="logo">Medical Reels</strong>
+      <section className="hero">
+        <div className="stack" style={{ gap: 18 }}>
+          <h1>Turn medical footage into finished reels</h1>
+          <p className="lead">Upload a video of up to 5 minutes and pick a template. Medical Reels adds the captions, trims the silences and edits the whole thing.</p>
+          <p className="soft">{trial ? `New accounts start with ${trial} credits, enough for one reel. ` : ""}No card needed.</p>
+        </div>
+        <SignIn done={done} />
+      </section>
+      <section className="stack">
+        <h2>Five templates, each with one flat price</h2>
+        <div className="grid">{templates?.map((t) => (
+          <div key={t.id} className="tile" style={{ cursor: "default" }} onMouseEnter={(e) => void e.currentTarget.querySelector("video")?.play().catch(() => {})} onMouseLeave={(e) => e.currentTarget.querySelector("video")?.pause()}>
+            <video className="frame" src={`/templates/${t.id}.mp4`} poster={`/templates/${t.id}.jpg`} muted loop playsInline preload="none" aria-label={`Sample of the ${t.name} template`} />
+            <div><div className="row spread" style={{ flexWrap: "nowrap", alignItems: "baseline" }}><strong>{t.name}</strong><span className="price">{t.credits} credits</span></div><span className="soft small">{t.description}</span></div>
+          </div>))}</div>
+      </section>
+      <section className="facts">
+        <div><h2>You see the cost first</h2><p className="soft">Credits are taken when you confirm a template, whatever the length of your video. If the edit fails, they come back.</p></div>
+        <div><h2>Changes are free</h2><p className="soft">Fix a word, cut a sentence, add your own images or music, then download again as often as you like.</p></div>
+        <div><h2>Share before you post</h2><p className="soft">Send a preview link that opens without an account. Turn it off whenever you want.</p></div>
+      </section>
     </main>
   );
 };
@@ -51,7 +76,7 @@ const App = () => {
 };
 const Private = ({ page, id }: { page: string; id: string }) => {
   const { data: me, error, reload } = useLoad<Me>("/api/me");
-  if (error?.code === "signed_out") return <SignIn done={reload} />;
+  if (error?.code === "signed_out") return <Landing done={reload} />;
   if (!me) return <main className="page"><p className="soft" role="status">{error?.message ?? "Loading"}</p></main>;
   const link = (to: string) => (e: React.MouseEvent) => { if (!e.metaKey && !e.ctrlKey) { e.preventDefault(); go(to); } };
   return (

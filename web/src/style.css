@@ -88,3 +88,12 @@ td:last-child, th:last-child { text-align: right; font-variant-numeric: tabular-
 .emojis button[aria-pressed=true] { border-color: var(--brand); background: var(--brand-soft); }
 .word { font-family: Inter, "Noto Color Emoji", sans-serif; }
 .strip .i { cursor: grab; touch-action: none; user-select: none; box-shadow: inset -5px 0 0 #d9b56f; }
+
+.landing { gap: 56px; }
+.landing > .logo { font-weight: 900; font-size: 20px; letter-spacing: -0.02em; margin-bottom: -28px; }
+.landing .hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 400px); gap: 56px; align-items: center; }
+.landing .hero h1 { font-size: clamp(34px, 5vw, 56px); line-height: 1.04; font-weight: 900; letter-spacing: -0.035em; text-wrap: balance; }
+.landing .lead { font-size: 20px; max-width: 34em; }
+.landing .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 32px; }
+.landing .facts > div { display: grid; gap: 8px; align-content: start; }
+@media (max-width: 860px) { .landing { gap: 40px; } .landing .hero { grid-template-columns: minmax(0, 1fr); gap: 28px; } }
