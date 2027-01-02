@@ -13,7 +13,7 @@ import { z } from "zod";
 import { EMOJIS } from "../src/emoji";
 import { LIBRARY } from "../src/library";
 import { templates } from "../src/templates";
-import { checkPassword, createSession, endSession, hashPassword, SESSION_DAYS, userFromToken } from "./auth";
+import { checkPassword, createSession, endSession, hashPassword, sameText, SESSION_DAYS, userFromToken } from "./auth";
 import { config, packs, root } from "./config";
 import { addCredits, balance, startEdit, UserError } from "./credits";
 import { enqueue, one, pool, transaction, type Db } from "./db";
@@ -110,7 +110,9 @@ export const buildApp = async () => {
   // Account. Behind Base44 none of these exist: it has the passwords and payments, and calls the private routes instead.
   if (config.app) privateRoutes(app);
   else {
+    app.get("/api/site", async () => ({ teamOnly: !!config.teamCode }));
     app.post("/api/signup", strict, async (req, reply) => {
+      if (config.teamCode && !sameText(z.object({ code: z.string().max(200).default("") }).parse(req.body).code.trim(), config.teamCode)) throw new UserError(403, "wrong_code", "That team code is not right. Ask your team for it.");
       const { email, password } = credentials.parse(req.body);
       const hash = await hashPassword(password);
       const u = await transaction(async (db) => {
@@ -225,7 +227,7 @@ export const buildApp = async () => {
       `select c.amount, c.reason, c.created_at as "createdAt", p.title, e.template_id as "templateId" from credit_entries c
        left join edits e on c.reason in ('edit','refund') and e.id::text = c.reference left join projects p on p.id = e.project_id
        where c.user_id=$1 order by c.id desc limit 100`, [u.id]);
-    return { credits: await balance(pool, u.id), history: rows, packs: config.app ? [] : packs, canBuy: !!stripe, testCredits: config.testCredits && !config.app };
+    return { credits: await balance(pool, u.id), history: rows, packs: config.app || config.teamCode ? [] : packs, canBuy: !!stripe, testCredits: config.testCredits && !config.app };
   });
   if (!config.app) {
     app.post("/api/credits/checkout", async (req) => {
@@ -423,6 +425,7 @@ export const buildApp = async () => {
   });
   app.addHook("onSend", async (_req, reply) => {
     reply.header("x-content-type-options", "nosniff").header("x-frame-options", "DENY");
+    if (config.teamCode) reply.header("x-robots-tag", "noindex, nofollow");
   });
   return app;
 };

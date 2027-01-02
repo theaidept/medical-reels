@@ -10,6 +10,8 @@ export const hashPassword = async (password: string) => {
   const salt = randomBytes(16);
   return `${salt.toString("hex")}:${(await scrypt(password, salt, 64)).toString("hex")}`;
 };
+/** Compares without revealing, by how long it takes, how much was right. */
+export const sameText = (a: string, b: string) => timingSafeEqual(Buffer.from(hash(a)), Buffer.from(hash(b)));
 const DUMMY = `${"0".repeat(32)}:${"0".repeat(128)}`;
 /** Always does the same work, so timing does not reveal which emails have accounts. */
 export const checkPassword = async (password: string, stored = DUMMY) => {

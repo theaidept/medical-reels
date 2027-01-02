@@ -15,6 +15,14 @@ It costs about $35 a month in office hours (an estimate, mostly the server). On 
 
 If step 5 does not work, run `sudo tail -50 /var/log/engine-setup.log` and `sudo journalctl -u engine -n 50` on the command line.
 
+## Let your team try it before the Base44 app exists
+
+1. On the command line: `sudo engine site on`. The engine's own website opens at the `EngineAddress` output.
+2. `sudo cat /srv/engine/data/team-code` shows the code. Give the address and the code to your team. Nobody can sign up without the code, and search engines are told to stay away.
+3. Each person signs up with an email and a password. Credits are free: press **Add 50 test credits** on the Credits page. There is no "forgot my password".
+
+`sudo engine site off`, or connecting the Base44 app, closes the website. Accounts and videos stay on the disk, but they do not move to the Base44 app.
+
 ## Connect the Base44 app
 
 1. In the app's Secrets page, save `ENGINE_URL` (the `EngineAddress` output) and `ENGINE_SECRET` (behind the `EngineSecret` output). Do not paste the secret into a chat.
@@ -28,6 +36,7 @@ Until this is done the engine turns every website away.
 | Command, after `sudo` | What it does |
 | --- | --- |
 | `engine update` | Fetches the newest code and starts it |
+| `engine site on`, `engine site off` | Opens or closes the team's test website |
 | `engine test` | Makes a real reel, then deletes it |
 | `engine logs` | Shows what it is doing |
 | `engine address engine.company.com` | Uses your own web address. First point an A record at the `ServerIP` output. Also change the address in the stack's health check |

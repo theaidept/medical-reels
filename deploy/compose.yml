@@ -22,6 +22,7 @@ services:
       APP_URL:
       APP_ORIGINS:
       EVENTS_URL:
+      TEAM_CODE:
     volumes: ["${ENGINE_DATA}/files:/data"]
     networks: [data, site]
     depends_on: {db: {condition: service_healthy}}

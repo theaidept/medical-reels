@@ -17,6 +17,13 @@ const appSettings = () => {
   const origins = [url, ...(process.env.APP_ORIGINS ?? "").split(",")].map((o) => o.trim()).filter(Boolean).map((o) => new URL(o).origin);
   return { url, origins, secret, eventsUrl: process.env.EVENTS_URL || undefined };
 };
+/** With TEAM_CODE set, our own website is a private test site: only people with the code can sign up, and credits are free. */
+const teamCode = () => {
+  const code = process.env.TEAM_CODE;
+  if (!code || process.env.APP_URL) return;
+  if (code.length < 10) throw new Error("TEAM_CODE must have at least 10 characters");
+  return code;
+};
 export const root = path.resolve(import.meta.dirname, "..");
 export const config = {
   production,
@@ -31,7 +38,8 @@ export const config = {
   chrome: process.env.CHROME_PATH,
   stripeKey: process.env.STRIPE_SECRET_KEY,
   stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET,
-  testCredits: !production && process.env.TEST_CREDITS === "1",
+  teamCode: teamCode(),
+  testCredits: (!production && process.env.TEST_CREDITS === "1") || !!teamCode(),
   maxSeconds: 300,
   maxBytes: 2 * 1024 ** 3,
   trialCredits: Math.min(...templates.map((t) => t.credits)), // enough for one basic template

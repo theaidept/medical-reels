@@ -14,6 +14,7 @@ import { ProjectPage } from "./ProjectPage";
 const Editor = lazy(() => import("./Editor").then((m) => ({ default: m.Editor })));
 
 const SignIn = ({ done }: { done: () => void }) => {
+  const teamOnly = !!useLoad<{ teamOnly: boolean }>("/api/site").data?.teamOnly;
   const [isNew, setNew] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -22,7 +23,7 @@ const SignIn = ({ done }: { done: () => void }) => {
     const f = new FormData(e.currentTarget);
     setBusy(true);
     setError("");
-    try { await api("POST", isNew ? "/api/signup" : "/api/login", { email: f.get("email"), password: f.get("password") }); done(); }
+    try { await api("POST", isNew ? "/api/signup" : "/api/login", { email: f.get("email"), password: f.get("password"), ...(isNew && teamOnly && { code: f.get("code") }) }); done(); }
     catch (x: any) { setError(x.message); setBusy(false); }
   };
   return (
@@ -30,6 +31,7 @@ const SignIn = ({ done }: { done: () => void }) => {
       <h2>{isNew ? "Create your account" : "Sign in"}</h2>
       <label className="field">Email<input name="email" type="email" autoComplete="email" required /></label>
       <label className="field">Password<input name="password" type="password" autoComplete={isNew ? "new-password" : "current-password"} minLength={isNew ? 10 : undefined} required />{isNew && <span className="hint">At least 10 characters</span>}</label>
+      {isNew && teamOnly && <label className="field">Team code<input name="code" autoComplete="off" autoCapitalize="off" spellCheck={false} required /><span className="hint">This test site is only for the team</span></label>}
       {error && <p className="note bad" role="alert">{error}</p>}
       <button className="btn main" disabled={busy}>{isNew ? "Create account" : "Sign in"}</button>
       <button type="button" className="btn plain" onClick={() => { setNew(!isNew); setError(""); }}>{isNew ? "I already have an account" : "Create a new account"}</button>
