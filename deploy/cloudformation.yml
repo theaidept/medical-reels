@@ -4,8 +4,9 @@ Description: Medical Reels video engine - one server with its database, daily ba
 Parameters:
   AlertEmail:
     Type: String
-    AllowedPattern: "^[^@ ]+@[^@ ]+\\.[^@ ]+$"
-    Description: Who gets an email when the engine stops working. AWS sends a link to confirm it first
+    Default: ""
+    AllowedPattern: "^$|^[^@ ]+@[^@ ]+\\.[^@ ]+$"
+    Description: Who gets an email when the engine stops working. AWS sends a link to confirm it first. Can be added later
   AppAddress:
     Type: String
     Default: ""
@@ -59,6 +60,7 @@ Parameters:
     Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
 
 Conditions:
+  HasEmail: !Not [!Equals [!Ref AlertEmail, ""]]
   Clock: !Equals [!Ref OfficeHoursOnly, "yes"]
   OwnDomain: !Not [!Equals [!Ref Domain, ""]]
 
@@ -303,8 +305,10 @@ Resources:
   # Every 5 minutes, something outside the server opens the engine's health page. Two failures in a row send an email.
   Alerts:
     Type: AWS::SNS::Topic
-    Properties:
-      Subscription: [{Protocol: email, Endpoint: !Ref AlertEmail}]
+  AlertReader:
+    Type: AWS::SNS::Subscription
+    Condition: HasEmail
+    Properties: {TopicArn: !Ref Alerts, Protocol: email, Endpoint: !Ref AlertEmail}
   CheckRole:
     Type: AWS::IAM::Role
     Properties:

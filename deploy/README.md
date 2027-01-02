@@ -7,7 +7,7 @@ It costs about $35 a month in office hours (an estimate, mostly the server). On 
 ## Set it up
 
 1. Open CloudFormation in your region and choose **Create stack**, then **With new resources**. Upload `cloudformation.yml`.
-2. Name it `medical-reels`. Fill in `AlertEmail`. Leave `AppAddress` empty if the Base44 app does not exist yet. Leave the rest.
+2. Name it `medical-reels`. Fill in `AlertEmail`, or add a subscription to the stack's SNS topic later. Leave `AppAddress` empty if the Base44 app does not exist yet. Leave the rest.
 3. Tick the box about IAM resources and create it. Press the link in the confirmation email from AWS, or alerts will not arrive.
 4. Wait about 30 minutes: the server installs everything and downloads the speech model. An alert during this time is normal.
 5. Open the **Outputs** tab. `EngineAddress` followed by `/healthz` must show `"ok":true`.
