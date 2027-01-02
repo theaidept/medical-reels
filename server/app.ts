@@ -19,7 +19,9 @@ import { addCredits, balance, startEdit, UserError } from "./credits";
 import { enqueue, one, pool, transaction, type Db } from "./db";
 import { buildTimeline } from "../src/timing";
 import { canOpen } from "./access";
-import { assetIds, leaveAllTeams, roleIn, shareAssets, teamRoutes } from "./teams";
+import { deleteCustomer } from "./account";
+import { appOnly, customerFromPass, privateRoutes } from "./base44";
+import { assetIds, roleIn, shareAssets, teamRoutes } from "./teams";
 import { file, mediaUrl, validMedia } from "./media";
 
 const COOKIE = "session";
@@ -50,10 +52,12 @@ const projectView = (p: any) => ({ team: p.team_id ? { id: p.team_id, name: p.te
   id: p.id, title: p.title, status: p.status, failure: p.failure, createdAt: p.created_at, width: p.width, height: p.height, duration: p.duration, hasAudio: p.has_audio,
   thumb: p.thumb_key && mediaUrl(p.thumb_key), preview: p.preview_key && mediaUrl(p.preview_key), clean: p.clean_key && mediaUrl(p.clean_key),
 });
+const isCurrent = (e: any) => e.export_version === e.version && e.export_status === "ready";
+const fileName = (e: any) => `${(e.project_title ?? "").replace(/[^\w -]/g, "").trim() || "reel"}.mp4`;
 const editView = (e: any) => ({
   id: e.id, templateId: e.template_id, credits: e.credits, madeBy: e.made_by, status: e.status, failure: e.failure, settings: e.settings, version: e.version, createdAt: e.created_at,
-  export: { status: e.export_status, progress: e.export_progress, current: e.export_version === e.version && e.export_status === "ready" },
-  share: e.token ? { url: `${config.publicUrl}/p/${e.token}`, enabled: e.enabled, allowDownload: e.allow_download } : null,
+  export: { status: e.export_status, progress: e.export_progress, current: isCurrent(e), download: isCurrent(e) ? mediaUrl(e.export_key, fileName(e)) : null },
+  share: e.token ? { url: `${config.app?.url ?? config.publicUrl}/p/${e.token}`, enabled: e.enabled, allowDownload: e.allow_download } : null,
 });
 const assetView = (a: any) => ({ id: a.id, name: a.name, status: a.status, failure: a.failure, kind: a.kind, duration: a.duration, src: a.preview_key && mediaUrl(a.preview_key), thumb: a.thumb_key && mediaUrl(a.thumb_key), mine: a.mine });
 const PROJECT = "select p.*, t.name as team_name, o.email as added_by from projects p join users o on o.id = p.user_id left join teams t on t.id = p.team_id";
@@ -61,7 +65,8 @@ const EDIT = "select e.*, s.token, s.enabled, s.allow_download, p.title as proje
 
 export const buildApp = async () => {
   const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "warn" }, trustProxy: config.production, bodyLimit: 2 * 1024 * 1024 });
-  const stripe = config.stripeKey ? new Stripe(config.stripeKey) : undefined;
+  const stripe = config.stripeKey && !config.app ? new Stripe(config.stripeKey) : undefined;
+  if (config.app) appOnly(app);
   await app.register(cookie);
   await app.register(rateLimit, { global: false });
   await app.register(multipart, { limits: { fileSize: config.maxBytes, files: 1, fields: 6 } });
@@ -82,7 +87,7 @@ export const buildApp = async () => {
   });
 
   const user = async (req: FastifyRequest) => {
-    const u = await userFromToken(req.cookies[COOKIE]);
+    const u = config.app ? await customerFromPass(req) : await userFromToken(req.cookies[COOKIE]);
     if (!u) throw new UserError(401, "signed_out", "Please sign in.");
     return u;
   };
@@ -102,34 +107,46 @@ export const buildApp = async () => {
   };
   const strict = { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } };
 
-  // Account
-  app.post("/api/signup", strict, async (req, reply) => {
-    const { email, password } = credentials.parse(req.body);
-    const hash = await hashPassword(password);
-    const u = await transaction(async (db) => {
-      const row = await one(db, "insert into users (email, password_hash) values ($1,$2) on conflict (email) do nothing returning id", [email, hash]);
-      if (row) await addCredits(db, row.id, config.trialCredits, "trial", row.id);
-      return row;
+  // Account. Behind Base44 none of these exist: it has the passwords and payments, and calls the private routes instead.
+  if (config.app) privateRoutes(app);
+  else {
+    app.post("/api/signup", strict, async (req, reply) => {
+      const { email, password } = credentials.parse(req.body);
+      const hash = await hashPassword(password);
+      const u = await transaction(async (db) => {
+        const row = await one(db, "insert into users (email, password_hash) values ($1,$2) on conflict (email) where external_id is null do nothing returning id", [email, hash]);
+        if (row) await addCredits(db, row.id, config.trialCredits, "trial", row.id);
+        return row;
+      });
+      if (!u) throw new UserError(409, "email_taken", "An account with this email already exists. Try signing in.");
+      await signIn(reply, u.id);
+      return { ok: true };
     });
-    if (!u) throw new UserError(409, "email_taken", "An account with this email already exists. Try signing in.");
-    await signIn(reply, u.id);
-    return { ok: true };
-  });
-  app.post("/api/login", strict, async (req, reply) => {
-    const { email, password } = z.object({ email: z.string().max(200), password: z.string().max(200) }).parse(req.body);
-    const u = await one(pool, "select id, password_hash from users where email=$1", [email.toLowerCase()]);
-    if (!(await checkPassword(password, u?.password_hash)) || !u) throw new UserError(401, "wrong_login", "That email and password do not match.");
-    await signIn(reply, u.id);
-    return { ok: true };
-  });
-  app.post("/api/logout", async (req, reply) => {
-    if (req.cookies[COOKIE]) await endSession(req.cookies[COOKIE]!);
-    reply.clearCookie(COOKIE, { path: "/" });
-    return { ok: true };
-  });
+    app.post("/api/login", strict, async (req, reply) => {
+      const { email, password } = z.object({ email: z.string().max(200), password: z.string().max(200) }).parse(req.body);
+      const u = await one(pool, "select id, password_hash from users where email=$1 and external_id is null", [email.toLowerCase()]);
+      if (!(await checkPassword(password, u?.password_hash)) || !u) throw new UserError(401, "wrong_login", "That email and password do not match.");
+      await signIn(reply, u.id);
+      return { ok: true };
+    });
+    app.post("/api/logout", async (req, reply) => {
+      if (req.cookies[COOKIE]) await endSession(req.cookies[COOKIE]!);
+      reply.clearCookie(COOKIE, { path: "/" });
+      return { ok: true };
+    });
+    app.post("/api/account/delete", strict, async (req, reply) => {
+      const u = await user(req);
+      const { password } = z.object({ password: z.string().max(200) }).parse(req.body);
+      const row = await one(pool, "select password_hash from users where id=$1", [u.id]);
+      if (!(await checkPassword(password, row.password_hash))) throw new UserError(403, "wrong_password", "That password is not right.");
+      await deleteCustomer(async () => u.id);
+      reply.clearCookie(COOKIE, { path: "/" });
+      return { ok: true };
+    });
+  }
   app.get("/api/me", async (req) => {
     const u = await user(req);
-    return { email: u.email, dictionary: u.dictionary, brand: u.brand, presets: u.presets, credits: await balance(pool, u.id) };
+    return { id: u.id, email: u.email, dictionary: u.dictionary, brand: u.brand, presets: u.presets, credits: await balance(pool, u.id) };
   });
   app.put("/api/dictionary", async (req) => {
     const { terms } = z.object({ terms: z.array(z.string().trim().min(1).max(60)).max(200) }).parse(req.body);
@@ -163,23 +180,6 @@ export const buildApp = async () => {
       files: await all("select id, name, kind, created_at from assets where user_id=$1"),
       credits: await all("select amount, reason, created_at from credit_entries where user_id=$1 order by id"),
     };
-  });
-  app.post("/api/account/delete", strict, async (req, reply) => {
-    const u = await user(req);
-    const { password } = z.object({ password: z.string().max(200) }).parse(req.body);
-    const row = await one(pool, "select password_hash from users where id=$1", [u.id]);
-    if (!(await checkPassword(password, row.password_hash))) throw new UserError(403, "wrong_password", "That password is not right.");
-    const rows = await transaction(async (db) => {
-      await leaveAllTeams(db, u.id);
-      const mine = await db.query("select id::text as dir from projects where user_id=$1 union all select 'a/' || id from assets where user_id=$1", [u.id]);
-      await db.query("delete from projects where user_id=$1", [u.id]);
-      await db.query("delete from teams t where exists (select 1 from team_members m where m.team_id=t.id and m.user_id=$1 and m.role='owner')", [u.id]);
-      await db.query("delete from users where id=$1", [u.id]);
-      return mine.rows;
-    });
-    for (const { dir } of rows) await fs.rm(file(dir), { recursive: true, force: true });
-    reply.clearCookie(COOKIE, { path: "/" });
-    return { ok: true };
   });
 
   // The customer's own images, clips and music
@@ -225,33 +225,35 @@ export const buildApp = async () => {
       `select c.amount, c.reason, c.created_at as "createdAt", p.title, e.template_id as "templateId" from credit_entries c
        left join edits e on c.reason in ('edit','refund') and e.id::text = c.reference left join projects p on p.id = e.project_id
        where c.user_id=$1 order by c.id desc limit 100`, [u.id]);
-    return { credits: await balance(pool, u.id), history: rows, packs, canBuy: !!stripe, testCredits: config.testCredits };
+    return { credits: await balance(pool, u.id), history: rows, packs: config.app ? [] : packs, canBuy: !!stripe, testCredits: config.testCredits && !config.app };
   });
-  app.post("/api/credits/checkout", async (req) => {
-    const u = await user(req);
-    const { packId } = z.object({ packId: z.string() }).parse(req.body);
-    const pack = packs.find((p) => p.id === packId);
-    if (!pack) throw new UserError(404, "not_found", "That credit pack was not found.");
-    if (!stripe) throw new UserError(503, "payments_off", "Card payments are not set up yet.");
-    const s = await stripe.checkout.sessions.create({
-      mode: "payment", client_reference_id: u.id, customer_email: u.email, metadata: { credits: String(pack.credits) },
-      line_items: [{ quantity: 1, price_data: { currency: "usd", unit_amount: pack.cents, product_data: { name: `${pack.credits} Medical Reels credits` } } }],
-      success_url: `${config.publicUrl}/credits?paid=1`, cancel_url: `${config.publicUrl}/credits`,
+  if (!config.app) {
+    app.post("/api/credits/checkout", async (req) => {
+      const u = await user(req);
+      const { packId } = z.object({ packId: z.string() }).parse(req.body);
+      const pack = packs.find((p) => p.id === packId);
+      if (!pack) throw new UserError(404, "not_found", "That credit pack was not found.");
+      if (!stripe) throw new UserError(503, "payments_off", "Card payments are not set up yet.");
+      const s = await stripe.checkout.sessions.create({
+        mode: "payment", client_reference_id: u.id, customer_email: u.email, metadata: { credits: String(pack.credits) },
+        line_items: [{ quantity: 1, price_data: { currency: "usd", unit_amount: pack.cents, product_data: { name: `${pack.credits} Medical Reels credits` } } }],
+        success_url: `${config.publicUrl}/credits?paid=1`, cancel_url: `${config.publicUrl}/credits`,
+      });
+      return { url: s.url };
     });
-    return { url: s.url };
-  });
-  app.post("/api/stripe/webhook", async (req) => {
-    if (!stripe || !config.stripeWebhookSecret) throw new UserError(404, "not_found", "Not found.");
-    let event: Stripe.Event;
-    try { event = stripe.webhooks.constructEvent((req as any).rawBody, String(req.headers["stripe-signature"]), config.stripeWebhookSecret); }
-    catch { throw new UserError(400, "bad_signature", "Bad signature."); }
-    if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
-      const s = event.data.object as Stripe.Checkout.Session;
-      if (s.payment_status === "paid") await addCredits(pool, s.client_reference_id!, Number(s.metadata!.credits), "purchase", s.id);
-    }
-    return { ok: true };
-  });
-  if (config.testCredits) app.post("/api/credits/test", async (req) => {
+    app.post("/api/stripe/webhook", async (req) => {
+      if (!stripe || !config.stripeWebhookSecret) throw new UserError(404, "not_found", "Not found.");
+      let event: Stripe.Event;
+      try { event = stripe.webhooks.constructEvent((req as any).rawBody, String(req.headers["stripe-signature"]), config.stripeWebhookSecret); }
+      catch { throw new UserError(400, "bad_signature", "Bad signature."); }
+      if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
+        const s = event.data.object as Stripe.Checkout.Session;
+        if (s.payment_status === "paid") await addCredits(pool, s.client_reference_id!, Number(s.metadata!.credits), "purchase", s.id);
+      }
+      return { ok: true };
+    });
+  }
+  if (config.testCredits && !config.app) app.post("/api/credits/test", async (req) => {
     await addCredits(pool, (await user(req)).id, 50, "test", randomUUID());
     return { ok: true };
   });
@@ -354,8 +356,8 @@ export const buildApp = async () => {
   });
   app.get("/api/edits/:id/download", async (req, reply) => {
     const e = await ownEdit(req);
-    if (e.export_status !== "ready" || e.export_version !== e.version) throw new UserError(409, "not_ready", "The video is still being made.");
-    return reply.download(e.export_key, `${e.project_title.replace(/[^\w -]/g, "").trim() || "reel"}.mp4`);
+    if (!isCurrent(e)) throw new UserError(409, "not_ready", "The video is still being made.");
+    return reply.download(e.export_key, fileName(e));
   });
   app.put("/api/edits/:id/share", async (req) => {
     const e = await ownEdit(req);
@@ -381,7 +383,7 @@ export const buildApp = async () => {
   app.get("/api/share/:token", async (req, reply) => {
     const e = await shared(req);
     reply.header("cache-control", "no-store");
-    return { title: e.project_title, video: e.export_key ? `/api/share/${e.token}/video?v=${e.export_key.split("-v").pop()}` : null, updating: ["queued", "rendering"].includes(e.export_status), allowDownload: e.allow_download };
+    return { title: e.project_title, video: e.export_key ? `${config.app ? config.publicUrl : ""}/api/share/${e.token}/video?v=${e.export_key.split("-v").pop()}` : null, updating: ["queued", "rendering"].includes(e.export_status), allowDownload: e.allow_download };
   });
   app.get("/api/share/:token/video", async (req, reply) => {
     const e = await shared(req);
@@ -396,22 +398,26 @@ export const buildApp = async () => {
 
   app.get("/media/*", async (req, reply) => {
     const key = (req.params as any)["*"] as string;
-    const { exp, sig } = req.query as Record<string, string>;
-    if (!validMedia(key, exp, sig)) throw new UserError(403, "expired", "This link has expired. Reload the page.");
-    return reply.sendFile(key, { maxAge: "1h" });
+    const { exp, sig, save } = req.query as Record<string, string>;
+    if (!validMedia(key, exp, sig, save)) throw new UserError(403, "expired", "This link has expired. Reload the page.");
+    return save ? reply.download(key, save) : reply.sendFile(key, { maxAge: "1h" });
   });
 
-  // For uptime monitoring: fails when the database is down or jobs are stuck.
+  // For uptime monitoring: fails when the database is down, jobs are stuck or the disk is nearly full.
   app.get("/healthz", async (_req, reply) => {
     const { waiting } = (await one(pool, "select coalesce(extract(epoch from now() - min(run_after)), 0)::int as waiting from jobs where status='queued' and kind <> 'export' and run_after <= now()"))!;
-    return reply.code(waiting > 600 ? 503 : 200).send({ ok: waiting <= 600, oldestJobSeconds: waiting });
+    const disk = await fs.statfs(config.dataDir), lowDisk = disk.bavail * disk.bsize < 3 * 1024 ** 3; // less than one large upload needs
+    const ok = waiting <= 600 && !lowDisk;
+    return reply.code(ok ? 200 : 503).send({ ok, oldestJobSeconds: waiting, lowDisk });
   });
 
   // Web app
   const web = path.join(root, "dist-web");
-  if (existsSync(web)) await app.register(fastifyStatic, { root: web, decorateReply: false });
+  if (config.app) { // only what the editor and the exports need: the website itself is the app's job
+    for (const d of ["sounds", "templates"]) if (existsSync(path.join(web, d))) await app.register(fastifyStatic, { root: path.join(web, d), prefix: `/${d}/`, decorateReply: false });
+  } else if (existsSync(web)) await app.register(fastifyStatic, { root: web, decorateReply: false });
   app.setNotFoundHandler(async (req, reply) => {
-    if (req.method !== "GET" || /^\/(api|media|assets|templates|sounds)\//.test(req.url)) return reply.code(404).send({ code: "not_found", message: "Not found." });
+    if (config.app || req.method !== "GET" || /^\/(api|media|assets|templates|sounds)\//.test(req.url)) return reply.code(404).send({ code: "not_found", message: "Not found." });
     if (/^\/(p|join)\//.test(req.url)) reply.header("x-robots-tag", "noindex, nofollow").header("referrer-policy", "no-referrer");
     return reply.type("text/html").send(await fs.readFile(path.join(web, "index.html"), "utf8"));
   });

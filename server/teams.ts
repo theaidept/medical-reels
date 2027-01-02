@@ -75,7 +75,7 @@ export const teamRoutes = (app: FastifyInstance, user: (req: FastifyRequest) => 
     const { teamId } = await member(req, true);
     const token = randomBytes(24).toString("base64url");
     await pool.query("update teams set invite_hash=$2, invite_until=now() + make_interval(days => $3) where id=$1", [teamId, hash(token), INVITE_DAYS]);
-    return { url: `${config.publicUrl}/join/${token}`, days: INVITE_DAYS };
+    return { url: `${config.app?.url ?? config.publicUrl}/join/${token}`, days: INVITE_DAYS };
   });
   app.delete("/api/teams/:id/invite", async (req) => {
     await pool.query("update teams set invite_hash=null, invite_until=null where id=$1", [(await member(req, true)).teamId]);

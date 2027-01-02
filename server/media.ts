@@ -9,14 +9,17 @@ const run = promisify(execFile);
 export const file = (key: string) => path.join(config.dataDir, key);
 
 // Media links are signed and expire, so knowing a file name is not enough to open it.
-const sign = (key: string, exp: number) => createHmac("sha256", config.mediaSecret).update(`${key}:${exp}`).digest("base64url");
-export const mediaUrl = (key: string, hours = 6) => {
+const sign = (key: string, exp: number, save = "") => createHmac("sha256", config.mediaSecret).update(`${key}:${exp}${save && `:${save}`}`).digest("base64url");
+/** `save` makes the browser download the file under that name instead of playing it. */
+export const mediaPath = (key: string, save = "", hours = 6) => {
   // Rounded to the hour so the address stays the same between refreshes and the player does not reload.
   const exp = (Math.floor(Date.now() / 3_600_000) + 1 + hours) * 3600;
-  return `/media/${key}?exp=${exp}&sig=${sign(key, exp)}`;
+  return `/media/${key}?exp=${exp}&sig=${sign(key, exp, save)}${save && `&save=${encodeURIComponent(save)}`}`;
 };
-export const validMedia = (key: string, exp: string, sig: string) => {
-  const want = Buffer.from(sign(key, Number(exp))), got = Buffer.from(sig ?? "");
+/** The address for a browser. The app is on another address than the engine, so it needs the full one. */
+export const mediaUrl = (key: string, save = "") => `${config.app ? config.publicUrl : ""}${mediaPath(key, save)}`;
+export const validMedia = (key: string, exp: string, sig: string, save = "") => {
+  const want = Buffer.from(sign(key, Number(exp), save)), got = Buffer.from(sig ?? "");
   return Number(exp) * 1000 > Date.now() && want.length === got.length && timingSafeEqual(want, got);
 };
 

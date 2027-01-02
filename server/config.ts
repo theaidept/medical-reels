@@ -8,11 +8,21 @@ const need = (name: string, dev: string) => {
   if (production) throw new Error(`${name} must be set`);
   return dev;
 };
+/** With APP_URL set, a Base44 app is in front: it signs people in and takes payments, and only its pages may call us. */
+const appSettings = () => {
+  const url = process.env.APP_URL?.replace(/\/+$/, "");
+  if (!url) return;
+  const secret = process.env.ENGINE_SECRET ?? "";
+  if (secret.length < 32) throw new Error("ENGINE_SECRET must be set to at least 32 random characters when APP_URL is set");
+  const origins = [url, ...(process.env.APP_ORIGINS ?? "").split(",")].map((o) => o.trim()).filter(Boolean).map((o) => new URL(o).origin);
+  return { url, origins, secret, eventsUrl: process.env.EVENTS_URL || undefined };
+};
 export const root = path.resolve(import.meta.dirname, "..");
 export const config = {
   production,
   port: Number(process.env.PORT ?? 3000),
-  publicUrl: need("PUBLIC_URL", `http://localhost:${process.env.PORT ?? 3000}`),
+  publicUrl: need("PUBLIC_URL", `http://localhost:${process.env.PORT ?? 3000}`).replace(/\/+$/, ""),
+  app: appSettings(),
   databaseUrl: need("DATABASE_URL", "postgres://reels:reels@localhost:5432/reels"),
   mediaSecret: need("MEDIA_SECRET", "development-only"),
   dataDir: process.env.DATA_DIR ?? path.join(root, "data"),

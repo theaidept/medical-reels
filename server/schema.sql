@@ -127,3 +127,26 @@ do $$ begin
     update edits e set user_id = p.user_id from projects p where p.id = e.project_id;
   end if;
 end $$;
+
+-- Behind Base44: it signs people in, so a customer is known by their Base44 user id and has no password here.
+alter table users add column if not exists external_id text unique;
+alter table users alter column password_hash drop not null;
+alter table users drop constraint if exists users_email_key;
+create unique index if not exists users_own_email on users (email) where external_id is null;
+create table if not exists closed_customers (
+  id_hash text primary key, -- a fingerprint of the Base44 user id, and nothing else
+  closed_at timestamptz not null default now()
+);
+-- Messages waiting to be sent to Base44. Saved together with the change they describe.
+create table if not exists app_events (
+  id uuid primary key default gen_random_uuid(),
+  type text not null check (type in ('reel.ready','reel.failed')),
+  edit_id uuid not null references edits on delete cascade,
+  user_id uuid not null references users on delete cascade,
+  tries int not null default 0,
+  run_after timestamptz not null default now(),
+  sent_at timestamptz,
+  created_at timestamptz not null default now(),
+  unique (edit_id, type)
+);
+create index if not exists app_events_waiting on app_events (run_after) where sent_at is null;

@@ -9,7 +9,8 @@ import type { EditSettings, Media, ReelProps, Word } from "../src/types";
 import { config, root } from "./config";
 import { failEdit, UserError } from "./credits";
 import { one, pool, transaction, enqueue } from "./db";
-import { file, mediaUrl, prepareAsset, probe, transcode } from "./media";
+import { sendNext, tellApp } from "./events";
+import { file, mediaPath, prepareAsset, probe, transcode } from "./media";
 import { assetIds, shareAssets } from "./teams";
 import { applyDictionary, firstSettings, medicalTerms } from "./plan";
 
@@ -38,7 +39,7 @@ export const mediaFor = async (userId: string, s: EditSettings, teamId: string |
   const ids = assetIds(s);
   if (!ids.length) return {};
   const { rows } = await pool.query("select id, kind, master_key, duration from assets a where status='ready' and id = any($1::uuid[]) and case when $3::uuid is null then user_id=$2 else exists (select 1 from asset_teams s where s.asset_id=a.id and s.team_id=$3) end", [ids, userId, teamId]);
-  return Object.fromEntries(rows.map((a) => [a.id, { src: local(mediaUrl(a.master_key)), kind: a.kind, duration: a.duration ?? undefined }]));
+  return Object.fromEntries(rows.map((a) => [a.id, { src: local(mediaPath(a.master_key)), kind: a.kind, duration: a.duration ?? undefined }]));
 };
 
 const handlers = {
@@ -81,7 +82,7 @@ const handlers = {
     if (!e || e.status !== "ready" || (e.export_status === "ready" && e.export_version === e.version)) return;
     const version = e.version as number;
     await pool.query("update edits set export_status='rendering', export_version=$2, export_progress=0 where id=$1", [id, version]);
-    const inputProps: ReelProps = { ...e.settings, templateId: e.template_id, src: local(mediaUrl(e.master_key)), cleanSrc: e.clean_key ? local(mediaUrl(e.clean_key)) : undefined, soundBase: local("/sounds/"), media: await mediaFor(e.owner_id, e.settings, e.team_id), sourceWidth: e.width, sourceHeight: e.height, durationInSeconds: e.duration };
+    const inputProps: ReelProps = { ...e.settings, templateId: e.template_id, src: local(mediaPath(e.master_key)), cleanSrc: e.clean_key ? local(mediaPath(e.clean_key)) : undefined, soundBase: local("/sounds/"), media: await mediaFor(e.owner_id, e.settings, e.team_id), sourceWidth: e.width, sourceHeight: e.height, durationInSeconds: e.duration };
     const url = await getBundle();
     const composition = await selectComposition({ serveUrl: url, id: "Reel", inputProps, browserExecutable: config.chrome, logLevel: "error" });
     const key = `${e.project_id}/${id}-v${version}.mp4`;
@@ -100,7 +101,11 @@ const handlers = {
     if (outdated) return void (await fs.rm(file(key), { force: true }));
     // Only publish the file if nobody asked for a newer version meanwhile.
     const old = await one(pool, "select export_key from edits where id=$1", [id]);
-    const saved = await pool.query("update edits set export_status='ready', export_key=$2, export_progress=1 where id=$1 and export_version=$3", [id, key, version]);
+    const saved = await transaction(async (db) => {
+      const r = await db.query("update edits set export_status='ready', export_key=$2, export_progress=1 where id=$1 and export_version=$3", [id, key, version]);
+      if (r.rowCount) await tellApp(db, "reel.ready", id); // only the first finished file sends a message
+      return r;
+    });
     if (saved.rowCount && old?.export_key && old.export_key !== key) await fs.rm(file(old.export_key), { force: true });
   },
 };
@@ -153,5 +158,8 @@ export const startWorker = () => {
   // One export at a time gets the whole machine. New uploads and edits never wait behind it.
   void loop(["prepare", "edit", "asset"]);
   void loop(["export"]);
+  if (config.app?.eventsUrl) void (async () => {
+    while (!stopped) if (!(await sendNext().catch((e) => void console.error("sending failed", e)))) await new Promise((r) => setTimeout(r, 2000));
+  })();
   return () => { stopped = true; };
 };

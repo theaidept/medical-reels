@@ -1,6 +1,7 @@
 import { getTemplate } from "../src/templates";
 import { canOpen } from "./access";
 import { enqueue, one, transaction, type Db } from "./db";
+import { tellApp } from "./events";
 
 export class UserError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
@@ -43,4 +44,5 @@ export const failEdit = (editId: string, message: string) =>
       `insert into credit_entries (user_id, amount, reason, reference)
        select user_id, credits, 'refund', id::text from edits where id = $1 and user_id is not null
        on conflict (reason, reference) do nothing`, [editId]);
+    await tellApp(db, "reel.failed", editId);
   });

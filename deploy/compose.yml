@@ -1,0 +1,48 @@
+# The three programs on the server. start.sh fills in the variables.
+name: medical-reels
+services:
+  db:
+    image: postgres:16
+    environment: {POSTGRES_USER: reels, POSTGRES_DB: reels, POSTGRES_PASSWORD: "${DB_PASSWORD}"}
+    volumes: ["${ENGINE_DATA}/db:/var/lib/postgresql/data"]
+    networks: [data]
+    shm_size: 256m
+    restart: unless-stopped
+    healthcheck: {test: ["CMD", "pg_isready", "-U", "reels"], interval: 5s, timeout: 5s, retries: 30}
+    logging: &logs {driver: local, options: {max-size: 20m, max-file: "3"}}
+
+  engine:
+    image: medical-reels
+    init: true
+    environment:
+      DATABASE_URL: "postgres://reels:${DB_PASSWORD}@db:5432/reels"
+      PUBLIC_URL: "https://${ENGINE_DOMAIN}"
+      MEDIA_SECRET:
+      ENGINE_SECRET:
+      APP_URL:
+      APP_ORIGINS:
+      EVENTS_URL:
+    volumes: ["${ENGINE_DATA}/files:/data"]
+    networks: [data, site]
+    depends_on: {db: {condition: service_healthy}}
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${ENGINE_MEMORY:-6g}
+    pids_limit: 2000
+    shm_size: 1g
+    stop_grace_period: 30s
+    restart: unless-stopped
+    logging: *logs
+
+  caddy:
+    image: caddy:2-alpine
+    environment: [ENGINE_DOMAIN]
+    ports: ["80:80", "443:443"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "${ENGINE_DATA}/caddy:/data"]
+    networks: [site]
+    restart: unless-stopped
+    logging: *logs
+
+networks:
+  data: {internal: true} # the database cannot be reached from outside, or reach out
+  site: {}

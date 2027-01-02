@@ -1,0 +1,385 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Medical Reels video engine - one server with its database, daily backups and an alert email
+
+Parameters:
+  AlertEmail:
+    Type: String
+    AllowedPattern: "^[^@ ]+@[^@ ]+\\.[^@ ]+$"
+    Description: Who gets an email when the engine stops working. AWS sends a link to confirm it first
+  AppAddress:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^https://[a-z0-9-]+(\\.[a-z0-9-]+)+$"
+    Description: The Base44 app's address, such as https://your-app.base44.app. Leave empty if it does not exist yet
+  Domain:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^[a-z0-9-]+(\\.[a-z0-9-]+)+$"
+    Description: The engine's own web address, such as engine.company.com. Leave empty to get a free test address
+  OfficeHoursOnly:
+    Type: String
+    Default: "yes"
+    AllowedValues: ["yes", "no"]
+    Description: Run only by the clock, which saves about two thirds of the server cost. Choose no once customers use it
+  StartAt:
+    Type: String
+    Default: cron(0 9 ? * MON-FRI *)
+  StopAt:
+    Type: String
+    Default: cron(0 19 ? * MON-FRI *)
+  TimeZone:
+    Type: String
+    Default: Asia/Karachi
+  InstanceType:
+    Type: String
+    Default: m7i-flex.large
+    AllowedValues: [m7i-flex.large, m7i-flex.xlarge, m7i.xlarge, m7i.2xlarge]
+    Description: The free plan only allows m7i-flex.large (2 cores). Real customers need 4 cores, an xlarge
+  DataDiskGB:
+    Type: Number
+    Default: 40
+    MinValue: 20
+    MaxValue: 2000
+  Repository:
+    Type: String
+    Default: theaidept/medical-reels
+    AllowedPattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+  Branch:
+    Type: String
+    Default: base44-engine
+    AllowedPattern: "^[A-Za-z0-9_./-]+$"
+  GitHubToken:
+    Type: String
+    NoEcho: true
+    Default: ""
+    AllowedPattern: "^[A-Za-z0-9_]*$"
+    Description: Only if the repository is private. A fine-grained token that can read this one repository and nothing else
+  Image:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Conditions:
+  Clock: !Equals [!Ref OfficeHoursOnly, "yes"]
+  OwnDomain: !Not [!Equals [!Ref Domain, ""]]
+
+Resources:
+  Network:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.30.0.0/24
+      EnableDnsHostnames: true
+      Tags: [{Key: Name, Value: !Ref AWS::StackName}]
+  Gateway:
+    Type: AWS::EC2::InternetGateway
+  GatewayLink:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: {VpcId: !Ref Network, InternetGatewayId: !Ref Gateway}
+  Subnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Network
+      CidrBlock: 10.30.0.0/25
+      AvailabilityZone: !Select [0, !GetAZs ""]
+  Routes:
+    Type: AWS::EC2::RouteTable
+    Properties: {VpcId: !Ref Network}
+  RouteOut:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayLink
+    Properties: {RouteTableId: !Ref Routes, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref Gateway}
+  RouteLink:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref Subnet, RouteTableId: !Ref Routes}
+
+  # Only the web ports are open. You reach the server's command line through Session Manager, so no SSH.
+  Firewall:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Web traffic in
+      VpcId: !Ref Network
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: Redirects to HTTPS}
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: The video engine}
+
+  # AWS makes ENGINE_SECRET up. Copy it from here to the Base44 app's Secrets page.
+  Secret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: Shared by the video engine and the Base44 app
+      GenerateSecretString:
+        SecretStringTemplate: !Sub '{"GITHUB_TOKEN": "${GitHubToken}"}'
+        GenerateStringKey: ENGINE_SECRET
+        PasswordLength: 64
+        ExcludePunctuation: true
+
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement: [{Effect: Allow, Principal: {Service: ec2.amazonaws.com}, Action: sts:AssumeRole}]
+      ManagedPolicyArns: [!Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"]
+      Policies:
+        - PolicyName: read-the-one-secret
+          PolicyDocument:
+            Statement: [{Effect: Allow, Action: secretsmanager:GetSecretValue, Resource: !Ref Secret}]
+  Profile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: {Roles: [!Ref Role]}
+
+  Address:
+    Type: AWS::EC2::EIP
+    DependsOn: GatewayLink
+    Properties: {Domain: vpc}
+  AddressLink:
+    Type: AWS::EC2::EIPAssociation
+    Properties: {AllocationId: !GetAtt Address.AllocationId, InstanceId: !Ref Server}
+
+  # Videos, the database and its daily copies. If the stack is deleted, AWS keeps a snapshot of it.
+  DataDisk:
+    Type: AWS::EC2::Volume
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      AvailabilityZone: !GetAtt Subnet.AvailabilityZone
+      Size: !Ref DataDiskGB
+      VolumeType: gp3
+      Encrypted: true
+      Tags: [{Key: Name, Value: !Sub "${AWS::StackName}-data"}, {Key: DailyBackup, Value: !Ref AWS::StackName}]
+
+  Server:
+    Type: AWS::EC2::Instance
+    DependsOn: [RouteOut, RouteLink]
+    Properties:
+      ImageId: !Ref Image
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref Subnet
+      SecurityGroupIds: [!GetAtt Firewall.GroupId]
+      IamInstanceProfile: !Ref Profile
+      # Tokens only, and one network hop: programs inside the containers can't ask for the server's own permissions.
+      MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 1}
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: {VolumeSize: 40, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}
+      Volumes: [{Device: /dev/sdf, VolumeId: !Ref DataDisk}]
+      Tags: [{Key: Name, Value: !Ref AWS::StackName}]
+      UserData:
+        Fn::Base64: !Sub
+          - |
+            #!/bin/bash
+            exec > >(tee -a /var/log/engine-setup.log) 2>&1
+            set -euxo pipefail
+            # The address is attached a moment after the server starts.
+            for i in $(seq 60); do curl -fsS --max-time 5 -o /dev/null https://github.com && break; sleep 5; done
+            dnf install -y docker git jq
+            mkdir -p /usr/local/lib/docker/cli-plugins
+            for p in compose:v2.40.3:docker/compose:docker-compose-linux-x86_64 buildx:v0.30.1:docker/buildx:buildx-v0.30.1.linux-amd64; do
+              IFS=: read -r n v r f <<< "$p"
+              curl -fsSL -o "/usr/local/lib/docker/cli-plugins/docker-$n" "https://github.com/$r/releases/download/$v/$f"
+              chmod +x "/usr/local/lib/docker/cli-plugins/docker-$n"
+            done
+            for i in $(seq 60); do [ -e /dev/sdf ] && break; sleep 5; done
+            blkid /dev/sdf || mkfs.ext4 -q -L engine /dev/sdf
+            mkdir -p /srv/engine
+            grep -q LABEL=engine /etc/fstab || echo "LABEL=engine /srv/engine ext4 defaults,nofail 0 2" >> /etc/fstab
+            mount -a
+            fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap /swapfile && echo "/swapfile swap swap defaults 0 0" >> /etc/fstab && swapon -a
+            cat > /etc/medical-reels.conf <<EOF
+            ENGINE_DOMAIN=${Host}
+            ENGINE_DATA=/srv/engine/data
+            SECRET=${Secret}
+            REGION=${AWS::Region}
+            REPO=${Repository}
+            BRANCH=${Branch}
+            APP_URL=${AppAddress}
+            APP_ORIGINS=
+            EOF
+            cat > /etc/systemd/system/engine.service <<EOF
+            [Unit]
+            Description=Medical Reels video engine
+            After=docker.service network-online.target
+            Requires=docker.service
+            Wants=network-online.target
+            RequiresMountsFor=/srv/engine
+            [Service]
+            Type=oneshot
+            RemainAfterExit=yes
+            ExecStart=/usr/local/bin/engine start
+            TimeoutStartSec=5400
+            [Install]
+            WantedBy=multi-user.target
+            EOF
+            cat > /etc/systemd/system/engine-backup.service <<EOF
+            [Unit]
+            Description=Save the video engine's database
+            After=engine.service
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/local/bin/engine backup
+            EOF
+            cat > /etc/systemd/system/engine-backup.timer <<EOF
+            [Unit]
+            Description=Save the database every day, and at the next start if the server was off
+            [Timer]
+            OnCalendar=*-*-* 10:00:00 UTC
+            Persistent=true
+            [Install]
+            WantedBy=timers.target
+            EOF
+            sed -i 's/^ *//' /etc/medical-reels.conf /etc/systemd/system/engine*
+            systemctl enable --now docker
+            set +x
+            TOKEN=$(aws secretsmanager get-secret-value --region ${AWS::Region} --secret-id ${Secret} --query SecretString --output text | jq -r .GITHUB_TOKEN)
+            if [ -n "$TOKEN" ]; then
+              export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+              export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+            fi
+            git clone -q --depth 1 -b ${Branch} https://github.com/${Repository}.git /opt/medical-reels
+            unset TOKEN GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            ln -s /opt/medical-reels/deploy/start.sh /usr/local/bin/engine
+            systemctl daemon-reload
+            systemctl enable --now engine-backup.timer
+            systemctl enable --now engine
+            echo "SETUP FINISHED"
+          - Host: !If [OwnDomain, !Ref Domain, !Join ["", [!Join ["-", !Split [".", !Ref Address]], ".sslip.io"]]]
+
+  ClockRole:
+    Type: AWS::IAM::Role
+    Condition: Clock
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement: [{Effect: Allow, Principal: {Service: scheduler.amazonaws.com}, Action: sts:AssumeRole}]
+      Policies:
+        - PolicyName: start-and-stop-this-server
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action: [ec2:StartInstances, ec2:StopInstances]
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Server}"
+  Morning:
+    Type: AWS::Scheduler::Schedule
+    Condition: Clock
+    Properties:
+      ScheduleExpression: !Ref StartAt
+      ScheduleExpressionTimezone: !Ref TimeZone
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:ec2:startInstances"
+        RoleArn: !GetAtt ClockRole.Arn
+        Input: !Sub '{"InstanceIds": ["${Server}"]}'
+  Evening:
+    Type: AWS::Scheduler::Schedule
+    Condition: Clock
+    Properties:
+      ScheduleExpression: !Ref StopAt
+      ScheduleExpressionTimezone: !Ref TimeZone
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:ec2:stopInstances"
+        RoleArn: !GetAtt ClockRole.Arn
+        Input: !Sub '{"InstanceIds": ["${Server}"]}'
+
+  # Every day AWS copies the data disk, videos and database together. It keeps the last 7.
+  SnapshotRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement: [{Effect: Allow, Principal: {Service: dlm.amazonaws.com}, Action: sts:AssumeRole}]
+      ManagedPolicyArns: [!Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSDataLifecycleManagerServiceRole"]
+  Snapshots:
+    Type: AWS::DLM::LifecyclePolicy
+    Properties:
+      Description: Daily copy of the data disk of the video engine
+      State: ENABLED
+      ExecutionRoleArn: !GetAtt SnapshotRole.Arn
+      PolicyDetails:
+        ResourceTypes: [VOLUME]
+        TargetTags: [{Key: DailyBackup, Value: !Ref AWS::StackName}]
+        Schedules:
+          - Name: daily
+            CreateRule: {Interval: 24, IntervalUnit: HOURS, Times: ["12:00"]}
+            RetainRule: {Count: 7}
+            CopyTags: true
+
+  # Every 5 minutes, something outside the server opens the engine's health page. Two failures in a row send an email.
+  Alerts:
+    Type: AWS::SNS::Topic
+    Properties:
+      Subscription: [{Protocol: email, Endpoint: !Ref AlertEmail}]
+  CheckRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: sts:AssumeRole}]
+      Policies:
+        - PolicyName: see-if-the-server-is-on-and-write-a-log
+          PolicyDocument:
+            Statement:
+              - {Effect: Allow, Action: ec2:DescribeInstances, Resource: "*"}
+              - {Effect: Allow, Action: [logs:CreateLogStream, logs:PutLogEvents], Resource: !GetAtt CheckLog.Arn}
+  CheckLog:
+    Type: AWS::Logs::LogGroup
+    Properties: {RetentionInDays: 14}
+  Check:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.13
+      Handler: index.handler
+      Role: !GetAtt CheckRole.Arn
+      Timeout: 40
+      LoggingConfig: {LogGroup: !Ref CheckLog}
+      Environment:
+        Variables:
+          URL: !If [OwnDomain, !Sub "https://${Domain}/healthz", !Join ["", ["https://", !Join ["-", !Split [".", !Ref Address]], ".sslip.io/healthz"]]]
+          SERVER: !Ref Server
+          MAY_SLEEP: !Ref OfficeHoursOnly
+      Code:
+        ZipFile: |
+          import os, urllib.request
+          import boto3
+
+          def handler(event, context):
+              if os.environ["MAY_SLEEP"] == "yes":
+                  found = boto3.client("ec2").describe_instances(InstanceIds=[os.environ["SERVER"]])
+                  state = found["Reservations"][0]["Instances"][0]["State"]["Name"]
+                  if state != "running":
+                      return f"The server is off by the clock ({state})"
+              # Anything but a healthy answer raises an error, and the alarm counts errors.
+              with urllib.request.urlopen(os.environ["URL"], timeout=25) as r:
+                  return r.read(500).decode()
+  CheckOften:
+    Type: AWS::Events::Rule
+    Properties:
+      ScheduleExpression: rate(5 minutes)
+      Targets: [{Id: check, Arn: !GetAtt Check.Arn}]
+  CheckAllowed:
+    Type: AWS::Lambda::Permission
+    Properties: {Action: lambda:InvokeFunction, FunctionName: !Ref Check, Principal: events.amazonaws.com, SourceArn: !GetAtt CheckOften.Arn}
+  Alarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The Medical Reels video engine does not answer, its jobs are stuck, or its disk is nearly full
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{Name: FunctionName, Value: !Ref Check}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+      OKActions: [!Ref Alerts]
+
+Outputs:
+  EngineAddress:
+    Description: Save this in Base44 as ENGINE_URL. It answers about 30 minutes after the stack is ready
+    Value: !If [OwnDomain, !Sub "https://${Domain}", !Join ["", ["https://", !Join ["-", !Split [".", !Ref Address]], ".sslip.io"]]]
+  EngineSecret:
+    Description: Open this, choose the one secret there, press Retrieve secret value, and save ENGINE_SECRET in Base44 under the same name
+    Value: !Sub "https://${AWS::Region}.console.aws.amazon.com/secretsmanager/listsecrets?region=${AWS::Region}"
+  ServerIP:
+    Description: For the engine's own web address, point an A record at this number
+    Value: !Ref Address
+  CommandLine:
+    Description: The server's command line in the browser (Session Manager)
+    Value: !Sub "https://${AWS::Region}.console.aws.amazon.com/systems-manager/session-manager/${Server}?region=${AWS::Region}"
